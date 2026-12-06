@@ -141,3 +141,48 @@ moving anything. The energy motor returns to its start position afterwards.
 
 Export the energy, I0, I_trans and the XRF ROI counts to a text file and load it in
 tab 7 (transmission: ln(I0/I); fluorescence: If/I0).
+
+
+---
+
+## Python API and command line (no GUI)
+
+Everything above is scriptable without Qt: `prism.api` (Python) and `prism-cli`
+(shell, installed with the package; also `python -m prism.cli`).
+
+```python
+import glob
+import prism.api as px
+
+ds  = px.load_datasets(sorted(glob.glob('data/*keV.dat')))        # energy from header/filename
+kk  = px.kk_from_file('Au_foil.dat', 'Au', 'L3', signal='transmission')   # optional measured edge
+ds2, info = px.subtract_fluorescence(ds, ['Au L3'], method='plateau', q_range=(0.1, 0.145))
+        # method: 'plateau' | 'xrf' (xrf={'energy_keV','signal','i0'}) | 'absorption'
+res = px.decompose(ds2, [{'element': 'Au', 'edge': 'L3', 'kk': kk}],
+                   q_range=(0.003, 0.145), n_points=300)
+px.save_result('run1.npz', res)          # .npz or .json;  px.load_result() reads it back
+table = px.partials_table(res)           # equal-length columns -> pandas.DataFrame(table)
+pr = px.run_ift(res, dmax=100.0)         # p(r) of I_MM, I_RM, I_RR
+```
+
+`res` holds `q`, `energies_keV`, `names`, `partials[n, NQ]`, `errors`, `fp`/`fpp`,
+`condition`, the input `intensity`/`sigma`, and per-q `chi2_red_q` (single element).
+For machine learning use a fixed `q_range` and `n_points` so every run shares one
+q grid and the partials stack into a `(N_runs, n_q)` array. Also available:
+`fp_fpp`, `kk_from_arrays`, `kk_from_db` / `kk_db_entries` (the saved calculations of
+tab 7), `common_grid`, `save_kk_table`.
+
+```
+prism-cli edge-info Au L3
+prism-cli fpfpp Au L3 --emin 11.8 --emax 12.0 --out table.dat
+prism-cli kk scan.dat --element Au --edge L3 --signal transmission --out kk.dat
+prism-cli db list
+prism-cli fluor data/*keV.dat --element "Au L3" --method plateau --qrange 0.1,0.145 --out-dir sub/
+prism-cli decompose data/*keV.dat --element "Au L3" --kk scan.dat:Au:L3:transmission \
+          --subtract plateau --qrange 0.003,0.145 --n-points 300 --out run1.npz
+prism-cli ift run1.npz --dmax 100 --out run1_ift.npz
+```
+
+Each command prints a JSON summary on stdout and exits non-zero with a message on
+stderr on failure. Not yet exposed: difference-mode decomposition, the Sim/Fit model
+(training-data generation) and the Bluesky plan (`beamline/edge_scan_plan.py`).

@@ -212,3 +212,20 @@ def test_fluorescence_methods(win, app, tmp_path):
     dt._fl_method.setCurrentIndex(0)
     assert dt._fluor_estimate() and dt._fluor['fit'] is None
     assert np.allclose(dt._fluor['shift'], dt._fluor['be'] - dt._fluor['bb'], equal_nan=True)
+
+
+def test_api_matches_gui(win, app):
+    """The headless API and the GUI give the same numbers."""
+    import prism.api as px
+    dt, panel = win._data_tab, win._fp_tab.panel
+    # fluorescence plateau method
+    assert dt._fluor_estimate()
+    _, info = px.subtract_fluorescence(dt._datasets, ['As K'], method='plateau', q_range=(dt._fl_qmin.value(), dt._fl_qmax.value()))
+    assert np.allclose(np.nan_to_num(dt._fluor['shift']), np.nan_to_num(np.array(info['shift'])))
+    # KK from file vs the panel
+    panel.select_edge(79, 'L3')
+    _load_sim(panel)
+    ref = px.kk_from_file(SIM, 'Au', 'L3')
+    E = np.linspace(11800, 12300, 30)
+    assert np.allclose(panel.current_result().evaluate(E)[0], ref.evaluate(E)[0])
+    assert np.allclose(px.kk_from_state(panel.get_state()).evaluate(E)[0], ref.evaluate(E)[0])

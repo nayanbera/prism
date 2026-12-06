@@ -36,6 +36,27 @@ def plateau_levels(q_list, I_list, qmin: float, qmax: float):
     return out
 
 
+def plateau_shift(E_keV, plateau, edges_keV, active=None):
+    """Original method: shift_k = plateau_k - plateau(base).
+
+    The base is the active dataset (with a plateau value) whose energy is farthest
+    from the nearest edge, assumed free of resonant fluorescence.
+    Returns ``(shift, base_index)``.
+    """
+    E = np.asarray(E_keV, dtype=float)
+    be = np.asarray(plateau, dtype=float)
+    act = np.ones(E.shape, bool) if active is None else np.asarray(active, bool)
+    cand = np.flatnonzero(act & np.isfinite(be) & np.isfinite(E))
+    edges = [e for e in edges_keV if e and e > 0]
+    if cand.size == 0:
+        raise ValueError('no active dataset has data in the q window')
+    if not edges:
+        raise ValueError('no edge energy given')
+    dist = np.array([min(abs(E[k] - e) for e in edges) for k in cand])
+    base = int(cand[np.argmax(dist)])
+    return be - be[base], base
+
+
 def shape_from_xrf(E_data_keV, E_file_keV, signal, i0=None, tol_keV: float = 0.0):
     """XRF shape s_k at the dataset energies (NaN outside the file's energy range).
 

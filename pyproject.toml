@@ -22,6 +22,7 @@ beamline = ["bluesky", "ophyd"]   # only to test beamline/edge_scan_plan.py
 
 [project.scripts]
 prism = "prism.__main__:main"
+prism-cli = "prism.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
