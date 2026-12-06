@@ -18,6 +18,21 @@ A PyQt6 desktop application for analysing anomalous small-angle X-ray scattering
 | **6 · Sim/Fit** | Generate synthetic ASAXS datasets from a multi-shell sphere model; supports N=1–3 elements, lognormal polydispersity, Poissonian noise |
 | **7 · f′/f″ calculation** | Independent of the SAXS data: f′/f″ from a measured absorption edge (Kramers–Kronig), with a database of saved calculations |
 
+**Fluorescence background (Data tab).** *Method* selects how the energy-dependent
+fluorescence offset is estimated before *Subtract*:
+
+| Method | How |
+|---|---|
+| **High-q plateau** (original) | mean I in the chosen q window at each energy minus that at the energy farthest from the edge(s) |
+| **XRF data** | load the XRF ROI counts (optionally ÷ I0) recorded at each SAXS energy; plateau(E) = κ·s(E) + c is fitted once over all energies |
+| **Absorption f″/E** | same model with s(E) = f″(E)/E of Element 1–3 (tabulated, or the measured edge from tab 7 when that element's source is *calculated*) |
+
+For the last two, the background removed from dataset k is κ·(s(E_k) − s_ref), with the
+reference at the lowest energy below the edge. *Fit plot…* shows the plateau levels
+against the fitted model; check it (and the residual warning) before subtracting. Assumes
+the plateau has no other energy dependence in the q window (SAXS signal that changes with
+energy there is absorbed into κ) and ignores self-absorption.
+
 ---
 
 ## f′/f″ from a measured edge (Kramers–Kronig)

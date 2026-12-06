@@ -160,3 +160,55 @@ def test_keV_energy_file(app, tmp_path):
     assert kv.current_result() is None
     kv._combo_units.setCurrentText('keV'); kv._compute()
     assert kv.current_result() is not None
+
+
+def _inject_fluorescence(dt, shape, kappa):
+    """Add kappa*shape_k (flat in q) to every dataset; returns the added levels."""
+    B = kappa * shape
+    for ds, b in zip(dt._datasets, B):
+        ds['I'] = ds['I'] + b
+        ds.pop('I_raw', None); ds.pop('I_sub', None)
+    return B
+
+
+def test_fluorescence_methods(win, app, tmp_path):
+    from prism.core import fluor
+    dt = win._data_tab
+    n = len(dt._datasets)
+    E = np.array([d['energy'] for d in dt._datasets])
+    from prism.anomalous_tab import _fp_fpp
+    _, fpp = _fp_fpp(79, E)
+    shape = fpp / E
+    above = E > 11.919
+    # strong fluorescence (swing >> SAXS change in the window) so the fit is well conditioned
+    I0 = np.array([d['I'][(d['q'] >= dt._fl_qmin.value()) & (d['q'] <= dt._fl_qmax.value())].mean()
+                   for d in dt._datasets])
+    kappa = 20 * np.ptp(I0) / np.ptp(shape)
+    B = _inject_fluorescence(dt, shape, kappa)
+
+    # method 2: absorption shape (tabulated f'' of element 1)
+    dt._fl_method.setCurrentIndex(2)
+    assert dt._fluor_estimate()
+    fit = dt._fluor['fit']
+    assert abs(fit['kappa'] - kappa) < 0.1 * kappa
+    ref = fit['ref']
+    true_shift = B - B[ref]
+    assert np.allclose(dt._fluor['shift'], true_shift, atol=0.15 * np.ptp(B))
+    dt._fluor_subtract()
+    assert all('I_sub' in d for d in dt._datasets)
+    assert dt._btn_fl_fit.isEnabled()
+
+    # method 1: XRF file with the same shape (own unit scale, normalised by I0)
+    np.savetxt(tmp_path / 'xrf.dat', np.column_stack([E * 1000, shape * 2.0e5, np.full(n, 2.0e5)]))
+    dt._xrf = None
+    dt._fl_method.setCurrentIndex(1)
+    assert not dt._fluor_estimate() and 'Load an XRF' in dt._lbl_fl.text()   # not loaded yet
+    data, _ = kk.read_columns(str(tmp_path / 'xrf.dat'))
+    dt._xrf = dict(E=data[:, 0] / 1000, y=data[:, 1], i0=data[:, 2], label='xrf.dat')
+    assert dt._fluor_estimate()
+    assert abs(dt._fluor['fit']['kappa'] - kappa) < 0.1 * kappa
+
+    # method 0 still works and is the default behaviour
+    dt._fl_method.setCurrentIndex(0)
+    assert dt._fluor_estimate() and dt._fluor['fit'] is None
+    assert np.allclose(dt._fluor['shift'], dt._fluor['be'] - dt._fluor['bb'], equal_nan=True)

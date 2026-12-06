@@ -14,6 +14,9 @@ import pyqtgraph as pg
 
 from .core.io import load_file, interpolate_to_common_q
 from .core.crosshair import add_crosshair
+from .core import fluor as _fluor_core
+from .core import kk as _kk
+from .fluor_dialogs import XRFColumnsDialog, FluorFitDialog
 
 
 
@@ -65,6 +68,7 @@ class DataTab(QWidget):
         self._fluor: dict | None           = None
         self._fluor_lines: list            = []   # (InfiniteLine, value)
         self._fluor_q_touched              = False
+        self._xrf: dict | None             = None   # loaded XRF table (method 2)
         # Stuhrmann slice panels
         self._slice_panels: list           = []   # pg.PlotWidget per active elem
         self._slice_items:  list           = []   # list of lists of items
@@ -210,6 +214,29 @@ class DataTab(QWidget):
         frow.addStretch()
         left_lay.addLayout(frow)
 
+        fmeth = QHBoxLayout()
+        fmeth.addWidget(QLabel('Method:'))
+        self._fl_method = QComboBox()
+        self._fl_method.addItems(['High-q plateau', 'XRF data', 'Absorption f″/E'])
+        self._fl_method.setToolTip(
+            'High-q plateau: constant per energy = plateau(E) - plateau(base energy).\n'
+            'XRF data / Absorption: the plateau is modelled as kappa*s(E) + c with the\n'
+            'energy dependence s(E) from an XRF measurement or from the element\'s f″;\n'
+            'kappa is fitted once for all energies (less noise, no assumption that the\n'
+            'far-from-edge energy has zero fluorescence). See "Fit plot".')
+        fmeth.addWidget(self._fl_method, 1)
+        self._btn_xrf = QPushButton('Load XRF…')
+        self._btn_xrf.setToolTip('Text file with energy, XRF ROI counts and optionally I0.')
+        self._lbl_xrf = QLabel('')
+        self._lbl_xrf.setStyleSheet('font-size: 11px; color: #888888;')
+        self._fl_elem = QComboBox()
+        self._fl_elem.addItems(['Element 1', 'Element 2', 'Element 3'])
+        self._btn_fl_fit = QPushButton('Fit plot…')
+        self._btn_fl_fit.setEnabled(False)
+        for w in (self._btn_xrf, self._lbl_xrf, self._fl_elem, self._btn_fl_fit):
+            fmeth.addWidget(w)
+        left_lay.addLayout(fmeth)
+
         frow2 = QHBoxLayout()
         self._btn_fl_est = QPushButton('Estimate')
         self._btn_fl_est.setToolTip(
@@ -325,6 +352,11 @@ class DataTab(QWidget):
         self._table.currentItemChanged.connect(
             lambda cur, _: self._on_row_changed(cur.row() if cur else -1))
         self._btn_fl_est.clicked.connect(self._fluor_estimate)
+        self._fl_method.currentIndexChanged.connect(self._on_fluor_method_changed)
+        self._fl_elem.currentIndexChanged.connect(lambda *_: self._clear_fluor())
+        self._btn_xrf.clicked.connect(self._load_xrf)
+        self._btn_fl_fit.clicked.connect(self._show_fluor_fit)
+        self._on_fluor_method_changed()
         self._btn_fl_sub.clicked.connect(self._fluor_subtract)
         self._chk_fl_use.toggled.connect(self._fluor_use_toggled)
         self._fl_qmin.valueChanged.connect(self._on_fluor_q_changed)
@@ -437,6 +469,8 @@ class DataTab(QWidget):
             self._pw.removeItem(line)
         self._fluor_lines.clear()
         self._fluor = None
+        if hasattr(self, '_btn_fl_fit'):
+            self._btn_fl_fit.setEnabled(False)
         self._lbl_fl.setText('')
 
     def _place_fluor_lines(self):
@@ -447,6 +481,70 @@ class DataTab(QWidget):
             line.setVisible(ok)
             if ok:
                 line.setPos(np.log10(val) if logy else val)
+
+    # ── fluorescence from XRF / absorption data ───────────────────────────────
+    def _on_fluor_method_changed(self, *_):
+        m = self._fl_method.currentIndex()
+        self._btn_xrf.setVisible(m == 1)
+        self._lbl_xrf.setVisible(m == 1)
+        self._fl_elem.setVisible(m == 2)
+        self._btn_fl_fit.setVisible(m != 0)
+        self._clear_fluor()
+
+    def _load_xrf(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Load XRF data', '', 'Text data (*.dat *.txt *.csv);;All files (*)')
+        if not path:
+            return
+        try:
+            data, names = _kk.read_columns(path)
+            if data.shape[1] < 2:
+                raise ValueError('need at least 2 columns (energy, XRF counts)')
+            dlg = XRFColumnsDialog(names, float(np.nanmedian(data[:, 0])), self)
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return
+            ie, iy, i0, to_keV = dlg.values()
+            E = data[:, ie] * to_keV
+            self._xrf = dict(E=E, y=data[:, iy], i0=None if i0 is None else data[:, i0],
+                             label=Path(path).name)
+            self._lbl_xrf.setText(f'{Path(path).name}  ({len(E)} pts, '
+                                  f'{np.nanmin(E):.4f}–{np.nanmax(E):.4f} keV)')
+            self._clear_fluor()
+        except Exception as ex:
+            QMessageBox.warning(self, 'XRF load error', f'{Path(path).name}:\n{ex}')
+
+    def _fluor_shape(self, method: int) -> np.ndarray:
+        """s(E_k) at every dataset energy for method 1 (XRF) or 2 (absorption)."""
+        E = np.array([d['energy'] if d['energy'] is not None else np.nan
+                      for d in self._datasets], dtype=float)
+        if method == 1:
+            if self._xrf is None:
+                raise ValueError('Load an XRF file first.')
+            return _fluor_core.shape_from_xrf(E, self._xrf['E'], self._xrf['y'],
+                                              self._xrf['i0'], tol_keV=0.0005)
+        slot = self._fl_elem.currentIndex()
+        Z = self._elem_Z[slot]
+        if Z == 0:
+            raise ValueError(f'Element {slot + 1} is not selected.')
+        ok = np.isfinite(E)
+        fpp = np.full(len(E), np.nan)
+        ov = self._elem_override[slot]
+        if ov is not None:
+            fpp[ok] = ov.evaluate(E[ok] * 1000.0)[1]
+        else:
+            from .anomalous_tab import _fp_fpp
+            fpp[ok] = _fp_fpp(Z, E[ok])[1]
+        return _fluor_core.shape_from_fpp(E, fpp)
+
+    def _show_fluor_fit(self):
+        f = self._fluor
+        if not f or f.get('fit') is None:
+            return
+        E = np.array([d['energy'] if d['energy'] is not None else np.nan
+                      for d in self._datasets], dtype=float)
+        lab = ('XRF data: ' + (self._xrf or {}).get('label', '') if f['method'] == 1
+               else f"Absorption f″/E of element {self._fl_elem.currentIndex() + 1}")
+        FluorFitDialog(E, f['be'], f['fit'], lab, self).exec()
 
     def _fluor_estimate(self) -> bool:
         """Compute bb (farthest-from-edge energy) and be for every energy."""
@@ -482,8 +580,24 @@ class DataTab(QWidget):
         dist = lambda k: min(abs(self._datasets[k]['energy'] - e) for e in edges)
         base = max(cand, key=dist)
         bb = be[base]
+        shift = be - bb
+        fit = shape = None
+        method = self._fl_method.currentIndex()
+        if method != 0:
+            try:
+                shape = self._fluor_shape(method)
+                E_all = np.array([d['energy'] if d['energy'] is not None else np.nan
+                                  for d in self._datasets], dtype=float)
+                act = np.array([d.get('active', True) for d in self._datasets])
+                ref = _fluor_core.choose_reference(np.where(act, E_all, np.nan), shape, edges)
+                fit = _fluor_core.fit_shape(np.where(act, be, np.nan), shape, ref)
+            except Exception as ex:
+                self._lbl_fl.setText(f'<span style="color:#e57373">{ex}</span>')
+                return False
+            base, bb, shift = fit['ref'], be[fit['ref']], fit['shift']
 
-        self._fluor = dict(base=base, bb=bb, be=be, q_range=(q_lo, q_hi))
+        self._fluor = dict(base=base, bb=bb, be=be, q_range=(q_lo, q_hi), shift=shift,
+                           fit=fit, shape=shape, method=method)
         pen_w = pg.mkPen('#ffffff', width=2, style=Qt.PenStyle.DashLine)
         for k in range(n):
             if np.isnan(be[k]):
@@ -499,11 +613,18 @@ class DataTab(QWidget):
         self._place_fluor_lines()
 
         missing = int(np.isnan(be).sum())
-        self._lbl_fl.setText(
-            f"bb = {bb:.4g} at {self._datasets[base]['energy']:.4f} keV; "
-            f"be − bb: {np.nanmin(be - bb):.3g} … {np.nanmax(be - bb):.3g}"
-            + (f'  ({missing} dataset(s) skipped: no data in q range)'
-               if missing else ''))
+        sh = shift[np.isfinite(shift)]
+        txt = (f"bb = {bb:.4g} at {self._datasets[base]['energy']:.4f} keV (reference); "
+               f"shift: {sh.min():.3g} … {sh.max():.3g}")
+        if fit is not None:
+            txt += (f"\nκ = {fit['kappa']:.4g}, c = {fit['c']:.4g}, rms residual "
+                    f"{fit['rms']:.3g} (swing {fit['swing']:.3g})")
+            for w in fit['warnings']:
+                txt += f'\n⚠ {w}'
+        if missing:
+            txt += f'  ({missing} dataset(s) skipped: no data in q range)'
+        self._lbl_fl.setText(txt)
+        self._btn_fl_fit.setEnabled(fit is not None)
         return True
 
     def _fluor_subtract(self):
@@ -513,7 +634,7 @@ class DataTab(QWidget):
         if self._fluor is None and not self._fluor_estimate():
             return
         f = self._fluor
-        shift = f['be'] - f['bb']
+        shift = f['shift']
         for k, ds in enumerate(self._datasets):
             if np.isnan(shift[k]):
                 continue
