@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 hdf = ["h5py"]
+test = ["pytest"]
 
 [project.scripts]
 prism = "prism.__main__:main"

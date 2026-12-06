@@ -32,6 +32,7 @@ def _energy_color(t: float) -> tuple[int, int, int]:
 class DataTab(QWidget):
     datasets_changed = pyqtSignal(list)   # active datasets sorted by E
     fp_fpp_ready     = pyqtSignal(list)   # list of {'Z','label','fp','fpp'} dicts
+    kk_requested     = pyqtSignal(int, int, str)   # element slot, Z, shell -> open f'/f'' tab
 
     # Column indices — col 0 is the ✓ checkbox (Use), rest are info
     _COL_USE    = 0
@@ -51,8 +52,12 @@ class DataTab(QWidget):
         self._elem_shell: list[str]        = ['', '', '']
         self._elem_fp:    list             = [np.array([]), np.array([]), np.array([])]
         self._elem_fpp:   list             = [np.array([]), np.array([]), np.array([])]
+        # Kramers-Kronig f'/f'' from a measured edge (core.kk.KKResult) replacing the
+        # tabulated values for that element slot; None = use tabulated.
+        self._elem_override: list          = [None, None, None]
         self._elem_chk:   list             = []   # filled in _build_ui
         self._elem_combo: list             = []
+        self._elem_src:   list             = []   # 'Tabulated' / 'Calculated (KK)' per slot
         self._elem_lbl_edge:   list        = []
         self._elem_lbl_status: list        = []
         self._preset_maps: list[dict]      = [{}, {}, {}]
@@ -116,6 +121,17 @@ class DataTab(QWidget):
                 combo.setEnabled(False)
             self._elem_combo.append(combo)
             grp.addWidget(combo)
+
+            src = QComboBox()
+            src.addItems(['f′/f″: tabulated', 'f′/f″: calculated (KK)'])
+            src.setToolTip("Tabulated: Chantler tables.\nCalculated: opens the f′/f″ tab, where\n"
+                           "you load an absorption scan or a saved calculation.")
+            if i != 0:
+                src.setEnabled(False)
+            self._elem_src.append(src)
+            grp.addWidget(src)
+            src.currentIndexChanged.connect(
+                lambda idx, ei=i: self._on_source_changed(idx, ei))
 
             lbl_edge = QLabel('—')
             self._elem_lbl_edge.append(lbl_edge)
@@ -584,9 +600,12 @@ class DataTab(QWidget):
     def _on_elem_chk_toggled(self, checked: bool, elem_idx: int):
         """Enable/disable the combo for secondary elements."""
         self._elem_combo[elem_idx].setEnabled(checked)
+        self._elem_src[elem_idx].setEnabled(checked)
         if not checked:
             self._elem_Z[elem_idx] = 0
             self._elem_shell[elem_idx] = ''
+            self._elem_override[elem_idx] = None
+            self._set_source_combo(elem_idx, False)
             self._elem_fp[elem_idx] = np.array([])
             self._elem_fpp[elem_idx] = np.array([])
             self._elem_lbl_edge[elem_idx].setText('—')
@@ -678,6 +697,8 @@ class DataTab(QWidget):
 
     def _on_element_preset(self, idx: int, elem_idx: int):
         if idx == 0:
+            self._elem_override[elem_idx] = None
+            self._set_source_combo(elem_idx, False)
             self._elem_fp[elem_idx] = np.array([])
             self._elem_fpp[elem_idx] = np.array([])
             self._elem_Z[elem_idx] = 0
@@ -710,8 +731,15 @@ class DataTab(QWidget):
         if not active:
             return
         energies = np.array([d['energy'] for d in active])
+        ov = self._elem_override[elem_idx]
+        if ov is not None and (ov.Z != Z or ov.shell != self._elem_shell[elem_idx]):
+            ov = self._elem_override[elem_idx] = None     # element/edge changed — stale
+            self._set_source_combo(elem_idx, False)
         try:
-            fp, fpp = _fp_fpp(Z, energies)
+            if ov is not None:
+                fp, fpp = ov.evaluate(energies * 1000.0)        # keV -> eV
+            else:
+                fp, fpp = _fp_fpp(Z, energies)
         except Exception as e:
             self._elem_lbl_status[elem_idx].setText(f'Error: {e}')
             self._elem_lbl_status[elem_idx].setStyleSheet(
@@ -720,7 +748,8 @@ class DataTab(QWidget):
         self._elem_fp[elem_idx]  = fp
         self._elem_fpp[elem_idx] = fpp
         kappa = condition_number(fp, fpp)
-        self._elem_lbl_status[elem_idx].setText(f"f' ready  |  κ = {kappa:.1f}")
+        src = "f' from KK (measured edge)" if ov is not None else "f' ready"
+        self._elem_lbl_status[elem_idx].setText(f"{src}  |  κ = {kappa:.1f}")
         self._elem_lbl_status[elem_idx].setStyleSheet(
             'color: #81c784; font-size: 11px;')
         self._rebuild_slice_panels(self._n_active_elems())
@@ -729,6 +758,47 @@ class DataTab(QWidget):
         if q is not None:
             self._update_stuhr_slice(
                 q[max(0, min(self._sl_q.value(), len(q)-1))])
+
+    def set_fp_fpp_override(self, elem_idx: int, result):
+        """Use a Kramers-Kronig result (core.kk.KKResult) for element slot elem_idx.
+
+        result=None restores the tabulated (Chantler) values.
+        """
+        if not (0 <= elem_idx < 3):
+            return
+        self._elem_override[elem_idx] = result
+        self._set_source_combo(elem_idx, result is not None)
+        self._compute_fp_fpp(elem_idx)
+
+    def _set_source_combo(self, elem_idx: int, calculated: bool):
+        c = self._elem_src[elem_idx]
+        c.blockSignals(True)
+        c.setCurrentIndex(1 if calculated else 0)
+        c.blockSignals(False)
+
+    def _on_source_changed(self, idx: int, elem_idx: int):
+        if idx == 0:                                   # tabulated
+            if self._elem_override[elem_idx] is not None:
+                self.set_fp_fpp_override(elem_idx, None)
+            return
+        Z, shell = self._elem_Z[elem_idx], self._elem_shell[elem_idx]
+        if Z == 0:
+            self._set_source_combo(elem_idx, False)
+            self._elem_lbl_status[elem_idx].setText('Select an element first.')
+            self._elem_lbl_status[elem_idx].setStyleSheet('color: #ffb74d; font-size: 11px;')
+            return
+        self.kk_requested.emit(elem_idx, Z, shell)
+        # stays tabulated until a calculation is applied; fall back if the user returns without one
+        if self._elem_override[elem_idx] is None:
+            self._elem_lbl_status[elem_idx].setText(
+                "waiting for f′/f″ calculation (tabulated values in use)")
+            self._elem_lbl_status[elem_idx].setStyleSheet('color: #ffb74d; font-size: 11px;')
+
+    def calc_cancelled(self, elem_idx: int):
+        """The f'/f'' tab was left without applying: show the true source."""
+        if 0 <= elem_idx < 3 and self._elem_override[elem_idx] is None:
+            self._set_source_combo(elem_idx, False)
+            self._compute_fp_fpp(elem_idx)
 
     def _compute_all_fp_fpp(self):
         for i in range(3):
@@ -761,6 +831,8 @@ class DataTab(QWidget):
             except Exception:
                 sym = f'Z{self._elem_Z[i]}'
             result.append({
+                'index': i,                       # element slot (0-2)
+                'kk':    self._elem_override[i] is not None,
                 'Z':     self._elem_Z[i],
                 'shell': self._elem_shell[i],
                 'label': f'{sym} (elem {i+1})',

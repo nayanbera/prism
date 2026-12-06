@@ -11,11 +11,55 @@ A PyQt6 desktop application for analysing anomalous small-angle X-ray scattering
 | Tab | Function |
 |-----|----------|
 | **1 · Data** | Load multi-energy `.dat` files, interpolate to a common q grid, compute f′(E) / f″(E) via xraydb |
-| **2 · Anomalous factors** | Inspect and edit the anomalous dispersion correction per element |
+| **2 · Anomalous factors** | Inspect the anomalous dispersion correction per element; optionally replace the tabulated f′/f″ with values estimated from a measured μ(E) edge scan by Kramers–Kronig (see below) |
 | **3 · q-space decomp** | Least-squares decomposition of I(q, E) → partial intensities I_AA, I_AB, I_BB |
 | **4 · IFT** | Morozov-regularised indirect Fourier transform → p(r) PDDFs; chi² tuning, p(D_max)=0 boundary condition, optional background fit |
 | **5 · Export** | Save all results (partials, PDDFs, metadata) to file |
 | **6 · Sim/Fit** | Generate synthetic ASAXS datasets from a multi-shell sphere model; supports N=1–3 elements, lognormal polydispersity, Poissonian noise |
+| **7 · f′/f″ calculation** | Independent of the SAXS data: f′/f″ from a measured absorption edge (Kramers–Kronig), with a database of saved calculations |
+
+---
+
+## f′/f″ from a measured edge (Kramers–Kronig)
+
+Tab 7 estimates f′ and f″ near an absorption edge from a transmission or
+fluorescence scan (reference foil or the sample itself), instead of relying on
+tabulated Chantler values — useful because the edge position, white line and f′
+minimum shift with chemical state. It works on its own (no SAXS data needed) and
+is also reached from the Data tab: each element row there has a source selector,
+**f′/f″: tabulated** or **calculated (KK)**. Choosing *calculated* opens tab 7 for
+that element's edge, where you either load an absorption scan or load an earlier
+calculation from the database, then press **Use for decomposition** (you are
+returned to the Data tab). Leaving tab 7 without using a result keeps the
+tabulated values.
+
+**Database.** *Save current calculation…* stores the scan and all settings as a
+JSON file in `~/.prism/fprime_db/` (override with `PRISM_DB_DIR`). Entries are
+listed per edge; double-click to restore one (it is recomputed, so it stays
+editable). Copy the folder to share calculations between machines.
+
+1. **Load** a text file with energy and I0/I (transmission), If/I0 (fluorescence) or μ(E).
+2. Set the **normalisation windows** (pre-edge and far post-edge, relative to the
+   edge): the signal is scaled to the tabulated f″ there, with an offset (and
+   optional slope) as background. The "Normalisation check" plot shows the fit.
+3. f′ follows from the Kramers–Kronig transform of the measured f″. The tabulated
+   f′ is used only for the smooth contribution of everything outside the scan;
+   within ±50 eV ("Edge zone") of the edge it is **not** used, because the
+   Chantler f′ and f″ tables are inconsistent there by ~0.5–1.5 e.
+4. **Use for decomposition** substitutes the result for that element in all later
+   tabs (set the source back to *tabulated* in the Data tab, or press **Use
+   tabulated instead**, to undo it). **Export** writes a table of
+   E, f′, f″ (KK and tabulated). The choice is not stored in saved file lists.
+
+Scan range: ≥ 200 eV below and ≥ 500 eV above the edge, steps ≤ 1–2 eV within ±30 eV
+of the edge. The panel warns when the range or sampling is inadequate.
+
+Limitations: the energy axis must be calibrated (use a simultaneously measured
+foil; "Suggest (foil)" only works for a foil). Fluorescence data are used as
+measured — **self-absorption is not corrected**, so correct concentrated or thick
+samples first, or use transmission. Accuracy near the edge is of order 0.1–0.3 e
+(tested on synthetic Au L₃, Ru K and Ag K edges); noise, normalisation and
+calibration errors in real data add to this.
 
 ---
 
@@ -29,7 +73,7 @@ pip install -e .
 
 **Requirements:** Python ≥ 3.11, PyQt6, pyqtgraph, numpy, scipy, xraydb
 
-Optional HDF5 export: `pip install -e ".[hdf]"`
+Optional HDF5 export: `pip install -e ".[hdf]"`; tests: `pip install -e ".[test]"` then `pytest`
 
 ---
 

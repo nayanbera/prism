@@ -9,6 +9,7 @@ from .decomposition_tab import DecompositionTab
 from .ift_tab import IFTTab
 from .export_tab import ExportTab
 from .sim_data_tab import SimDataTab
+from .fprime_tab import FPrimeTab
 
 
 class MainWindow(QMainWindow):
@@ -26,6 +27,7 @@ class MainWindow(QMainWindow):
         self._ift_tab     = IFTTab()
         self._export_tab  = ExportTab()
         self._sim_tab     = SimDataTab()
+        self._fp_tab      = FPrimeTab()
 
         tabs.addTab(self._data_tab,   '1 · Data')
         tabs.addTab(self._anom_tab,   '2 · Anomalous factors')
@@ -33,6 +35,8 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._ift_tab,    '4 · IFT (q-first)')
         tabs.addTab(self._export_tab, '5 · Export')
         tabs.addTab(self._sim_tab,    '6 · Sim/Fit')
+        tabs.addTab(self._fp_tab,     "7 · f′/f″ calculation")
+        self._tabs = tabs
 
         self._status = QStatusBar()
         self.setStatusBar(self._status)
@@ -40,6 +44,11 @@ class MainWindow(QMainWindow):
         # ── Signal wiring ─────────────────────────────────────────────────────
         self._data_tab.datasets_changed.connect(self._on_datasets_changed)
         self._data_tab.fp_fpp_ready.connect(self._on_fp_fpp)
+        self._data_tab.kk_requested.connect(self._on_kk_requested)
+        self._fp_tab.apply_requested.connect(self._on_kk_apply)
+        self._fp_tab.revert_requested.connect(self._on_kk_revert)
+        self._fp_tab.done.connect(lambda: self._tabs.setCurrentWidget(self._data_tab))
+        tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._ift_tab.ift_done.connect(self._on_ift_done)
 
@@ -62,6 +71,28 @@ class MainWindow(QMainWindow):
         self._decomp_tab.set_elements(elements)
         self._anom_tab.display(self._data_tab.active_energies, elements)
         self._status.showMessage("f'/f'' ready — run decomposition in tab 3", 4000)
+
+    def _on_kk_requested(self, slot: int, Z: int, shell: str):
+        label = f'Element {slot + 1}'
+        self._fp_tab.request(slot, Z, shell, label)
+        self._tabs.setCurrentWidget(self._fp_tab)
+
+    def _on_tab_changed(self, _idx: int):
+        # left the f'/f'' tab without applying: tell the Data tab what is really in use
+        t = self._fp_tab._target
+        if t is not None and self._tabs.currentWidget() is not self._fp_tab:
+            self._fp_tab.clear_request()
+            self._data_tab.calc_cancelled(t['slot'])
+
+    def _on_kk_apply(self, elem_idx: int, result):
+        """Use a Kramers-Kronig f'/f'' (measured edge) for one element slot."""
+        self._data_tab.set_fp_fpp_override(elem_idx, result)
+        self._status.showMessage(
+            "f'/f'' from calculation applied — re-run decomposition in tab 3", 6000)
+
+    def _on_kk_revert(self, elem_idx: int):
+        self._data_tab.set_fp_fpp_override(elem_idx, None)
+        self._status.showMessage("f'/f'' reverted to tabulated values", 4000)
 
     def _on_decomposition_done(self, q, I_MM, I_RM, I_RR, s_MM, s_RM, s_RR):
         self._ift_tab.set_partials(q, I_MM, I_RM, I_RR, s_MM, s_RM, s_RR)
