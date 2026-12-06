@@ -10,6 +10,7 @@ from .ift_tab import IFTTab
 from .export_tab import ExportTab
 from .sim_data_tab import SimDataTab
 from .fprime_tab import FPrimeTab
+from .console_tab import ConsoleTab
 
 
 class MainWindow(QMainWindow):
@@ -28,6 +29,7 @@ class MainWindow(QMainWindow):
         self._export_tab  = ExportTab()
         self._sim_tab     = SimDataTab()
         self._fp_tab      = FPrimeTab()
+        self._console_tab = ConsoleTab()
 
         tabs.addTab(self._data_tab,   '1 · Data')
         tabs.addTab(self._anom_tab,   '2 · Anomalous factors')
@@ -36,6 +38,8 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._export_tab, '5 · Export')
         tabs.addTab(self._sim_tab,    '6 · Sim/Fit')
         tabs.addTab(self._fp_tab,     "7 · f′/f″ calculation")
+        tabs.addTab(self._console_tab, '8 · CLI console')
+        self._console_tab.set_token_provider(self._console_tokens)
         self._tabs = tabs
 
         self._status = QStatusBar()
@@ -71,6 +75,20 @@ class MainWindow(QMainWindow):
         self._decomp_tab.set_elements(elements)
         self._anom_tab.display(self._data_tab.active_energies, elements)
         self._status.showMessage("f'/f'' ready — run decomposition in tab 3", 4000)
+
+    def _console_tokens(self) -> dict:
+        """$FILES and $ELEM1..3 for the CLI console, from the Data tab."""
+        dt = self._data_tab
+        toks = {'FILES': [d['path'] for d in dt._datasets
+                          if d.get('active', True) and d.get('path')]}
+        for i in range(3):
+            if dt._elem_Z[i]:
+                try:
+                    import xraydb
+                    toks[f'ELEM{i + 1}'] = f"{xraydb.atomic_symbol(dt._elem_Z[i])} {dt._elem_shell[i]}"
+                except Exception:
+                    pass
+        return toks
 
     def _on_kk_requested(self, slot: int, Z: int, shell: str):
         label = f'Element {slot + 1}'

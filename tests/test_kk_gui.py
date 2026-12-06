@@ -229,3 +229,54 @@ def test_api_matches_gui(win, app):
     E = np.linspace(11800, 12300, 30)
     assert np.allclose(panel.current_result().evaluate(E)[0], ref.evaluate(E)[0])
     assert np.allclose(px.kk_from_state(panel.get_state()).evaluate(E)[0], ref.evaluate(E)[0])
+
+
+def _wait_finished(tab, app, timeout_ms=60000):
+    from PyQt6.QtCore import QEventLoop, QTimer
+    codes = []
+    loop = QEventLoop()
+    tab.command_finished.connect(lambda c: (codes.append(c), loop.quit()))
+    QTimer.singleShot(timeout_ms, loop.quit)
+    return codes, loop
+
+
+def test_console_tab(win, app, tmp_path):
+    c = win._console_tab
+    # built-ins and tokens
+    c.run(f'cd {tmp_path}')
+    assert c._cwd == str(tmp_path)
+    (tmp_path / 'a.dat').write_text('1'); (tmp_path / 'b.dat').write_text('2')
+    c.run('ls'); assert 'a.dat' in c.text() and 'b.dat' in c.text()
+    toks = win._console_tokens()
+    assert len(toks['FILES']) == 20 and ' ' in toks['ELEM1']          # e.g. 'As K'
+    assert c._split('decompose $FILES --element "$ELEM1"')[1:21] == toks['FILES']
+    assert c._split('x *.dat')[1:] == [str(tmp_path / 'a.dat'), str(tmp_path / 'b.dat')]
+    assert c._split('decompose --element "$ELEM1" --x=$ELEM1')[2:] == [toks['ELEM1'], '--x=' + toks['ELEM1']]
+    c.run('frobnicate'); assert 'unknown command' in c.text()
+
+    # a real command in a subprocess
+    codes, loop = _wait_finished(c, app)
+    c.run('prism-cli edge-info Au L3')
+    loop.exec()
+    assert codes == [0]
+    out = c.text()
+    assert '"energy_keV": 11.919' in out
+    # failing command -> exit code reported in red
+    codes, loop = _wait_finished(c, app)
+    c.run('decompose nothere.dat --element "Au L3" --out o.npz')
+    loop.exec()
+    assert codes == [1] and '[exit 1]' in c.text() and 'error' in c.text()
+    # output file lands in the console's working folder
+    codes, loop = _wait_finished(c, app)
+    c.run('fpfpp Au L3 --emin 11.8 --emax 12 --n 5 --out t.dat')
+    loop.exec()
+    assert codes == [0] and (tmp_path / 't.dat').exists()
+    # completion
+    c._edit.setText('dec'); c._complete(); assert c._edit.text().startswith('decompose')
+    c._edit.setText('ls t.'); c._complete(); assert c._edit.text().startswith('ls t.dat')
+    # busy guard + stop
+    codes, loop = _wait_finished(c, app)
+    c.run('kk ' + SIM + ' --element Au --edge L3')
+    c.run('edge-info Au L3')
+    assert 'still running' in c.text()
+    loop.exec()

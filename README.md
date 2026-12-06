@@ -183,6 +183,12 @@ prism-cli decompose data/*keV.dat --element "Au L3" --kk scan.dat:Au:L3:transmis
 prism-cli ift run1.npz --dmax 100 --out run1_ift.npz
 ```
 
+The same commands can be typed in the GUI: tab **8 · CLI console** runs them in a
+separate process (the GUI stays responsive; **Stop** cancels). It has ↑/↓ history, Tab
+completion, `cd`/`ls`/`pwd`/`help`, wildcard expansion, and the tokens `$FILES` (the
+datasets loaded in the Data tab) and `$ELEM1`–`$ELEM3` (e.g. `Au L3`), so
+`decompose $FILES --element "$ELEM1" --out run1.npz` works on what you have loaded.
+
 Each command prints a JSON summary on stdout and exits non-zero with a message on
 stderr on failure. Not yet exposed: difference-mode decomposition, the Sim/Fit model
 (training-data generation) and the Bluesky plan (`beamline/edge_scan_plan.py`).
