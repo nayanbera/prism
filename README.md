@@ -106,3 +106,23 @@ ASAXS exploits the energy dependence of the atomic scattering factor f(E) = f₀
 ## License
 
 MIT
+
+
+---
+
+## Collecting the edge scan (Bluesky plan)
+
+`beamline/edge_scan_plan.py` is a Bluesky plan for EasyBluesky / bluesky-queueserver
+that measures the scan tab 7 needs. Give it an **element** and an **edge**
+(`"Au"`/`"L3"`, `"Ru"`/`"K"`, `"Ag"`/`"K"`); it picks the energies itself (edge
+from xraydb; ≥ 250 eV below to 600 eV above, 5 eV steps, 1 eV within ±30 eV of the
+edge, about 230 points) and reads the scaler channels (I0, I_trans, …) and the XRF
+detector in one event at each energy. Paste `edge_scan` and its helpers into
+`custom_plans.py` (or copy the file next to it) on the RE-manager machine, and make
+sure `xraydb` is installed there. Parameters include the exposure time, ranges and
+steps, `energy_unit` (`keV` default), monochromator limits, optional shutter and
+undulator, and `dry_run=True` to print the energy list and time estimate without
+moving anything. The energy motor returns to its start position afterwards.
+
+Export the energy, I0, I_trans and the XRF ROI counts to a text file and load it in
+tab 7 (transmission: ln(I0/I); fluorescence: If/I0).

@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 hdf = ["h5py"]
 test = ["pytest"]
+beamline = ["bluesky", "ophyd"]   # only to test beamline/edge_scan_plan.py
 
 [project.scripts]
 prism = "prism.__main__:main"
