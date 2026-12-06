@@ -117,8 +117,10 @@ class KKPanel(QWidget):
         self._combo_units = QComboBox()
         self._combo_units.addItems(['eV', 'keV'])
         form.addRow('Energy units', self._combo_units)
-        for c in (self._combo_e, self._combo_a, self._combo_b, self._combo_units):
+        for c in (self._combo_a, self._combo_b):
             c.currentIndexChanged.connect(self._schedule)
+        self._combo_e.currentIndexChanged.connect(self._on_energy_col_changed)
+        self._combo_units.currentIndexChanged.connect(self._on_units_changed)
 
         shift_row = QHBoxLayout()
         self._spin_dE = _spin(-200.0, 200.0, 0.0, 0.1, 2)
@@ -355,13 +357,29 @@ class KKPanel(QWidget):
         self._fill_cols(self._combo_b, 2 if ncol > 2 else 1)
         if ncol == 2:
             self._combo_sig.setCurrentIndex(2)            # μ as is
-        # guess energy units from the magnitude
-        self._combo_units.blockSignals(True)
-        self._combo_units.setCurrentText('keV' if np.nanmedian(data[:, 0]) < 200 else 'eV')
-        self._combo_units.blockSignals(False)
+        self._guess_units()
         self._auto_windows()
         self._update_buttons()
         self._compute()
+
+    def _guess_units(self):
+        """Energy values below 200 are taken to be keV (beamline files often are)."""
+        if self._data is None:
+            return
+        ie = self._combo_e.currentData()
+        col = self._data[:, ie if ie is not None else 0]
+        self._combo_units.blockSignals(True)
+        self._combo_units.setCurrentText('keV' if np.nanmedian(col) < 200 else 'eV')
+        self._combo_units.blockSignals(False)
+
+    def _on_energy_col_changed(self, *_):
+        self._guess_units()
+        self._auto_windows()
+        self._schedule()
+
+    def _on_units_changed(self, *_):
+        self._auto_windows()
+        self._schedule()
 
     def _auto_windows_clicked(self):
         self._auto_windows()

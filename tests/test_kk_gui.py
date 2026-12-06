@@ -143,3 +143,20 @@ def test_source_cleared_when_edge_changes(win, app):
     dt._elem_shell[0] = 'L2'
     dt._compute_fp_fpp(0)
     assert dt._elem_override[0] is None and dt._elem_src[0].currentIndex() == 0
+
+
+def test_keV_energy_file(app, tmp_path):
+    """A scan recorded in keV gives the same result as the eV file."""
+    from prism.kk_panel import KKPanel
+    data, names = kk.read_columns(SIM)
+    ev = KKPanel(); ev.select_edge(79, 'L3'); ev.load_array(data, names, 'ev')
+    kev_data = data.copy(); kev_data[:, 0] /= 1000.0
+    kv = KKPanel(); kv.select_edge(79, 'L3'); kv.load_array(kev_data, names, 'kev')
+    assert kv._combo_units.currentText() == 'keV' and ev._combo_units.currentText() == 'eV'
+    E = np.linspace(11800, 12300, 40)
+    assert np.allclose(ev.current_result().evaluate(E)[0], kv.current_result().evaluate(E)[0], atol=1e-6)
+    # manual override of the units is respected (wrong units -> no valid estimate)
+    kv._combo_units.setCurrentText('eV'); kv._compute()
+    assert kv.current_result() is None
+    kv._combo_units.setCurrentText('keV'); kv._compute()
+    assert kv.current_result() is not None
