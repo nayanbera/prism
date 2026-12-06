@@ -102,6 +102,9 @@ class FPrimeTab(QWidget):
         self._coord = QLabel()
         self._coord.setStyleSheet('font-family: monospace; color: #555555;')
         mid.addWidget(self._coord)
+        note = QLabel('Green bands: normalisation windows, where the measured f″ is scaled to the table.')
+        note.setStyleSheet('font-size: 10px; color: #888888;')
+        mid.addWidget(note)
         self._ch = [add_crosshair(self._pw_fp, x_fmt='.4f', y_fmt='.3f', label=self._coord),
                     add_crosshair(self._pw_fpp, x_fmt='.4f', y_fmt='.3f', label=self._coord)]
         outer.addLayout(mid, 1)
@@ -164,6 +167,16 @@ class FPrimeTab(QWidget):
                                       pen=pg.mkPen('#888888', style=Qt.PenStyle.DashLine))
                 self._pw_fp.addItem(vl); self._pw_fpp.addItem(vl2)
                 self._items += [(self._pw_fp, vl), (self._pw_fpp, vl2)]
+                # normalisation windows (where the scan is scaled to the table)
+                for pw in (self._pw_fp, self._pw_fpp):
+                    for lo_w, hi_w in (res.windows['pre'], res.windows['post']):
+                        r = pg.LinearRegionItem(
+                            values=((res.edge_eV + min(lo_w, hi_w)) / 1000,
+                                    (res.edge_eV + max(lo_w, hi_w)) / 1000),
+                            movable=False, brush=pg.mkBrush(102, 187, 106, 45))
+                        r.setZValue(-10)
+                        pw.addItem(r)
+                        self._items.append((pw, r))
             except Exception:
                 pass
         self._pw_fp.enableAutoRange()

@@ -69,7 +69,6 @@ class KKPanel(QWidget):
         self._names: list[str] = []
         self._path = ''
         self._result: kk.KKResult | None = None
-        self._plot_items: list = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(200)
@@ -185,20 +184,12 @@ class KKPanel(QWidget):
         self._btn_export.clicked.connect(self._export)
         bl.addWidget(self._btn_export)
 
-        # results / warnings first (most important), then the diagnostic plot
+        # results / warnings (the plots live in the tab: normalisation windows are shaded there)
         self._lbl_info = QLabel('')
         self._lbl_info.setWordWrap(True)
         self._lbl_info.setTextFormat(pg.QtCore.Qt.TextFormat.RichText)
         self._lbl_info.setStyleSheet('font-size: 11px;')
         bl.addWidget(self._lbl_info)
-
-        # diagnostic plot: normalised measurement vs tabulated f''
-        self._pw = pg.PlotWidget(title="Normalisation check  (f″, e)")
-        self._pw.setLabel('bottom', 'E − E_edge (eV)')
-        self._pw.setLabel('left', "f''")
-        self._pw.addLegend(offset=(5, 5))
-        self._pw.setMinimumHeight(190)
-        bl.addWidget(self._pw)
 
         lay.addWidget(box)
         lay.addStretch(1)
@@ -441,7 +432,6 @@ class KKPanel(QWidget):
         self._finish_compute(res, '')
 
     def _finish_compute(self, res, error: str):
-        self._update_plot(res)
         self._update_buttons()
         if res is None:
             self._lbl_info.setText(
@@ -469,31 +459,6 @@ class KKPanel(QWidget):
             html += f'<br><span style="color:{col}">⚠ {text}</span>'
         self._lbl_info.setText(html)
         self.result_changed.emit(res)
-
-    def _update_plot(self, res):
-        for it in self._plot_items:
-            self._pw.removeItem(it)
-        self._plot_items.clear()
-        try:
-            self._pw.getPlotItem().legend.clear()
-        except Exception:
-            pass
-        if res is None:
-            return
-        x = res.nodes_eV - res.edge_eV
-        c1 = self._pw.plot(x, res.fpp_tab, pen=pg.mkPen('#42A5F5', width=1.5),
-                           name='tabulated')
-        c2 = self._pw.plot(x, res.fpp_meas, pen=None, symbol='o', symbolSize=3,
-                           symbolBrush='#FFA726', symbolPen=None, name='measured (scaled)')
-        self._plot_items += [c1, c2]
-        for (lo, hi), col in ((res.windows['pre'], (102, 187, 106, 50)),
-                              (res.windows['post'], (102, 187, 106, 50))):
-            r = pg.LinearRegionItem(values=(min(lo, hi), max(lo, hi)), movable=False,
-                                    brush=pg.mkBrush(*col))
-            r.setZValue(-10)
-            self._pw.addItem(r)
-            self._plot_items.append(r)
-        self._pw.enableAutoRange()
 
     def _export(self):
         res = self._result
