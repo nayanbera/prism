@@ -116,7 +116,9 @@ class KKPanel(QWidget):
         form.addRow(self._lbl_b, self._combo_b)
         self._combo_units = QComboBox()
         self._combo_units.addItems(['eV', 'keV'])
-        form.addRow('Energy units', self._combo_units)
+        self._combo_units.setToolTip('Units of the energy column IN THE FILE (guessed: values < 200 → keV).\n'
+                                     'The plots always show keV; ΔE, windows and taper are always in eV.')
+        form.addRow('File energy units', self._combo_units)
         for c in (self._combo_a, self._combo_b):
             c.currentIndexChanged.connect(self._schedule)
         self._combo_e.currentIndexChanged.connect(self._on_energy_col_changed)
@@ -270,6 +272,7 @@ class KKPanel(QWidget):
         for w, v in spins:
             w.blockSignals(True); w.setValue(v); w.blockSignals(False)
         self._on_signal_changed()
+        self._update_file_label()
         self._timer.stop()
         self._update_buttons()
         self._compute()
@@ -358,6 +361,7 @@ class KKPanel(QWidget):
         if ncol == 2:
             self._combo_sig.setCurrentIndex(2)            # μ as is
         self._guess_units()
+        self._update_file_label()
         self._auto_windows()
         self._update_buttons()
         self._compute()
@@ -374,10 +378,23 @@ class KKPanel(QWidget):
 
     def _on_energy_col_changed(self, *_):
         self._guess_units()
+        self._update_file_label()
         self._auto_windows()
         self._schedule()
 
+    def _update_file_label(self):
+        if self._data is None:
+            return
+        try:
+            E, _ = self._energy_mu()
+            E = E[np.isfinite(E)]
+            rng = f'{E.min():.1f}–{E.max():.1f} eV  ({E.min() / 1000:.4f}–{E.max() / 1000:.4f} keV)'
+        except Exception:
+            rng = ''
+        self._lbl_file.setText(f'{self._path}  ({self._data.shape[0]} pts)\n{rng}')
+
     def _on_units_changed(self, *_):
+        self._update_file_label()
         self._auto_windows()
         self._schedule()
 
