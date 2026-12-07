@@ -130,8 +130,9 @@ class EnergyTimeDialog(QDialog):
         self._p3.setLabel('bottom', ax); self._p3.setLabel('left', 'E (keV)')
         self._p3.plot(r['t'], r['E_frames'], pen=None, symbol='o', symbolSize=4,
                       symbolBrush='#1E88E5', symbolPen=None)
+        ident = '' if r['joint'] is None else f", identifiability {r['joint']['identifiability']:.0%}"
         self._p3.setTitle(f"Design: photon energy vs acquisition order  (Spearman ρ = {r['spearman_E_t']:+.2f}"
-                          + (', confounded)' if r['confounded'] else ')'))
+                          + ident + (', confounded)' if r['confounded'] else ')'))
         # 4: bars: energy amplitude vs time-artefact bound (percent)
         self._p4.setLabel('left', 'intensity change (%)')
         self._p4.getAxis('left').enableAutoSIPrefix(False)

@@ -179,8 +179,15 @@ In a monotonic scan (all frames at E1, then E2, …) "later" means "higher energ
 * **Energy effect:** frame scatter within an energy sets the noise (σ is rescaled to it); the mean
   curves at the different energies are compared with the reference energy (χ² between energies, band
   ratios I(E)/I(ref) in a low/mid/high q band).
-* **Bound on a time artefact:** the drift rate *within* each energy (free of any energy effect),
-  pooled, is extrapolated over the whole scan duration: a constant-rate artefact cannot exceed
+* **Joint fit (energy curves + drift):** every frame is modelled as `I_k(q) = F_e(q)·[1 + d·τ_k]` with
+  one free curve F_e per energy and a drift d (fractional change over the whole scan, one value per q
+  band).  All frames enter, including repeats of an energy at different times, so d (with its error
+  and a likelihood-ratio p-value) comes out well determined for back-and-forth or multi-pass scans and
+  poorly for a single monotonic pass.  The report gives the **identifiability** of the design (fraction
+  of the time variance not explained by the energy: ~0 monotonic, 1 fully decoupled).  The drift-free
+  curves are in `result['joint']['F']`.  This fit supplies the bound below when it is available.
+* **Bound on a time artefact:** the drift (joint fit; otherwise the rate *within* each energy, pooled)
+  is extrapolated over the whole scan duration: a constant-rate artefact cannot exceed
   `(|slope| + 1.96 err) × T_scan` (95 %).  The dialog compares it with the largest energy-dependent
   change per band and reports the fraction of the energy effect a time artefact could explain.
   Assumes the damage rate does not change with energy (absorbed dose rises above the edge).

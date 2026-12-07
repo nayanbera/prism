@@ -35,6 +35,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats
 
+from . import jointfit as jf
 from . import stability as st
 
 
@@ -177,7 +178,19 @@ def analyze(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40, q_rang
         pooled_z = pooled / pooled_err
         drift_total = pooled * T_scan
         bound = (np.abs(pooled) + 1.96 * pooled_err) * T_scan
-    predicted = None if pooled is None else (tm - tm[ref])[:, None] * pooled[None, :]
+    joint = None
+    try:
+        joint = jf.fit(q, I, S, E, t, energy_tol_keV=energy_tol_keV,
+                       rescale=rescale_sigma, z_trend=z_trend)
+    except ValueError as ex:
+        msgs.append(f'joint fit unavailable: {ex}')
+    if joint is not None:
+        tau_e = np.array([joint['tau'][[r for r in rows]].mean() for rows in groups])
+        pooled, pooled_err, pooled_z = joint['d'] / T_scan, joint['err'] / T_scan, joint['z']
+        drift_total, bound = joint['d'], joint['bound']
+        predicted = (tau_e - tau_e[ref])[:, None] * joint['d'][None, :]
+    else:
+        predicted = None if pooled is None else (tm - tm[ref])[:, None] * pooled[None, :]
 
     # ── C. early / late halves ───────────────────────────────────────────────
     early_i = [i for i, r in enumerate(groups) if len(r) >= 2]
@@ -255,12 +268,21 @@ def analyze(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40, q_rang
                 f'(p = {p_between:.2g}); largest change vs {en[ref]:.4f} keV: ' +
                 ', '.join(f'{n} {a:.2%}' for n, a in zip(names, amp)))
     time_evidence = False
+    if joint is not None:
+        msgs.append(f"joint fit of energy curves + drift: " +
+                    ', '.join(f'{n} {d:+.2%} ± {e:.2%}' for n, d, e in
+                              zip(names, joint['d'], joint['err'])) +
+                    f" over the scan (p = {joint['p']:.2g}); design identifiability "
+                    f"{joint['identifiability']:.0%}")
+        msgs.extend(joint['messages'])
+        if joint['p'] < p_flag:
+            time_evidence = True
     if pooled is not None:
         for k in range(3):
             if abs(pooled_z[k]) > z_trend:
                 time_evidence = True
-                msgs.append(f'{names[k]} drifts within the energies: {pooled[k] * T_scan:+.2%} over the '
-                            f'scan ({pooled_z[k]:+.1f} sigma)')
+                msgs.append(f'{names[k]} drifts: {drift_total[k]:+.2%} over the scan '
+                            f'({pooled_z[k]:+.1f} sigma)')
         msgs.append('time-artefact bound over the whole scan (95 %): ' +
                     ', '.join(f'{n} <= {b:.2%}' for n, b in zip(names, bound)))
     if p_el_total is not None and p_el_total < p_flag:
@@ -309,7 +331,7 @@ def analyze(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40, q_rang
         shift_pool=shift_pool, shift_pool_err=shift_pool_err, shift_pool_z=shift_pool_z,
         R_early=Rea, R_late=Rla, repro_r=repro_r, repro_slope=repro_slope,
         el_dt={int(e): d['dt'] for e, d in EL.items()},
-        artefact_fraction=frac, repeats=repeats, spearman_E_t=rho, confounded=confounded,
+        artefact_fraction=frac, joint=joint, repeats=repeats, spearman_E_t=rho, confounded=confounded,
         messages=msgs, verdict=verdict, groups=[[P['order'][r] for r in rows] for rows in groups])
 
 
@@ -325,6 +347,10 @@ def summary(res: dict) -> dict:
         energy_amplitude=dict(zip(res['bands'], f(res['amp']))),
         drift_over_scan=None if res['drift_total'] is None else dict(zip(res['bands'], f(res['drift_total']))),
         time_artefact_bound_95=None if res['bound'] is None else dict(zip(res['bands'], f(res['bound']))),
+        joint_drift=None if res['joint'] is None else dict(
+            over_scan=dict(zip(res['bands'], f(res['joint']['d']))),
+            error=dict(zip(res['bands'], f(res['joint']['err']))), p=res['joint']['p'],
+            identifiability=res['joint']['identifiability']),
         artefact_fraction=res['artefact_fraction'], early_late_p=res['chi2_el_total_p'],
         early_late_shift=None if res['shift_pool'] is None else dict(zip(res['bands'], f(res['shift_pool']))),
         profile_reproducibility_r=dict(zip(res['bands'], f(res['repro_r']))),
