@@ -275,6 +275,14 @@ def analyze_group(q, I, S, t, *, n_ref=None, n_blocks=None, p_flag=1e-3, z_trend
     acf1_q = np.where(den > 0, np.sum(dc[:-1] * dc[1:], axis=0) / np.where(den > 0, den, 1), 0.0)
 
     messages = list(msgs)
+    # isolated single-bin outliers (detector edge / masking glitches), not time evolution
+    big = np.abs(zmap) > 6
+    isol = [k for k in range(n) if 1 <= big[k].sum() <= 2]
+    if isol:
+        qs = sorted({round(float(q[j]), 3) for k in isol for j in np.flatnonzero(big[k])})
+        messages.append(f'isolated outlier bin(s) in frame position(s) {isol[:8]}'
+                        f'{" ..." if len(isol) > 8 else ""} at q = {qs[:4]}: a one-bin glitch '
+                        '(detector edge / mask), not time evolution')
     names = ['low-q', 'mid-q', 'high-q']
     drifting = [b for b in range(3) if abs(slope_z[b]) > z_trend]
     for b in drifting:
@@ -307,7 +315,7 @@ def analyze_group(q, I, S, t, *, n_ref=None, n_blocks=None, p_flag=1e-3, z_trend
                slope_z=slope_z, drift=drift, spearman_rho=float(rho), spearman_p=float(p_rho),
                blocks=blocks, C=C, lag1=lag1, mean_lag1=mean_lag1, noise_lag1=noise_lag1, p_lag1=p_lag1,
                acf1_q=acf1_q, zmap=zmap, sigma_scale=scale, median_chi2=med_all,
-               band_names=names, messages=messages, verdict=verdict, status='ok')
+               band_names=names, isolated=isol, messages=messages, verdict=verdict, status='ok')
     return out
 
 

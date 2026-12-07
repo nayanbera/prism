@@ -145,3 +145,12 @@ def test_dialog_and_selection(tmp_path, monkeypatch):
     dlg._select_cb = got.append
     dlg._select_good()
     assert got and max(got[0]) < 14 and len(got[0]) >= 10
+
+
+def test_isolated_bin_glitch_reported():
+    ds = frames(30)
+    ds[17]['I'] = ds[17]['I'].copy()
+    ds[17]['I'][-6:] *= 0.05                          # the highest-q bin is bad in one frame
+    g = st.check(ds, n_bins=40)['groups'][0]
+    assert 17 in g['isolated'] and any('one-bin glitch' in m for m in g['messages'])
+    assert g['verdict'] != 'evolving' or g['slope_z'].max() > 3 or g['p_lag1'] < 0.005

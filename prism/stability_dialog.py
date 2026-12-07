@@ -61,6 +61,15 @@ class StabilityDialog(QDialog):
         self._p_C = self._gl.addPlot(row=1, col=0, title='Frame–frame correlation C(t₁,t₂)')
         self._p_z = self._gl.addPlot(row=1, col=1, title='(I − ⟨I⟩others)/σ  (q vs frame)')
         lay.addWidget(self._gl, 1)
+        self._img_C, self._img_z = pg.ImageItem(), pg.ImageItem()
+        for p_, img, lab, vals in ((self._p_C, self._img_C, 'C  (+1 alike, −1 opposite)', (-1, 1)),
+                                   (self._p_z, self._img_z,
+                                    'z = (I − ⟨I⟩others)/σ  (clipped ±5)', (-5, 5))):
+            p_.addItem(img)
+            img.setColorMap(_diverging())
+            cb = pg.ColorBarItem(values=vals, colorMap=_diverging(), interactive=False, label=lab)
+            cb.setImageItem(img, insert_in=p_)
+            img.setLevels(vals)
 
         self._lbl = QLabel('')
         self._lbl.setWordWrap(True)
@@ -115,8 +124,10 @@ class StabilityDialog(QDialog):
 
     # ── plots ─────────────────────────────────────────────────────────────────
     def _show_group(self):
-        for p in (self._p_chi, self._p_rat, self._p_C, self._p_z):
+        for p in (self._p_chi, self._p_rat):
             p.clear()
+        for img in (self._img_C, self._img_z):
+            img.clear()
         g = self._group()
         self._btn_good.setEnabled(bool(g and g.get('status') == 'ok' and self._select_cb))
         if g is None or g.get('status') != 'ok':
@@ -132,9 +143,12 @@ class StabilityDialog(QDialog):
         if fl.any():
             self._p_chi.plot(t[fl], chi[fl], pen=None, symbol='o', symbolSize=8,
                              symbolBrush='#E53935', symbolPen=None)
-        self._p_chi.addLine(y=1.0, pen=pg.mkPen('#43A047', style=Qt.PenStyle.DashLine))
+        self._p_chi.addItem(pg.InfiniteLine(pos=1.0, angle=0, pen=pg.mkPen(
+            '#43A047', style=Qt.PenStyle.DashLine)), ignoreBounds=True)
         if g['onset'] is not None:
-            self._p_chi.addLine(x=t[g['onset']], pen=pg.mkPen('#E53935', style=Qt.PenStyle.DotLine))
+            self._p_chi.addItem(pg.InfiniteLine(pos=t[g['onset']], angle=90, pen=pg.mkPen(
+                '#E53935', style=Qt.PenStyle.DotLine)), ignoreBounds=True)
+        self._p_chi.enableAutoRange()
         # ratios
         self._p_rat.setLabel('bottom', ax); self._p_rat.setLabel('left', 'I / I_ref')
         self._p_rat.addLegend(offset=(5, 5))
@@ -142,25 +156,24 @@ class StabilityDialog(QDialog):
             self._p_rat.plot(t, g['ratio'][:, b], pen=pg.mkPen(_BAND_COL[b], width=1.5),
                              symbol='o', symbolSize=5, symbolBrush=_BAND_COL[b], symbolPen=None,
                              name=f"{g['band_names'][b]}  ({g['slope_z'][b]:+.1f}σ)")
-        self._p_rat.addLine(y=1.0, pen=pg.mkPen('#888', style=Qt.PenStyle.DashLine))
+        self._p_rat.addItem(pg.InfiniteLine(pos=1.0, angle=0, pen=pg.mkPen(
+            '#888', style=Qt.PenStyle.DashLine)), ignoreBounds=True)
+        self._p_rat.enableAutoRange()
         # C matrix
-        C = g['C']
-        img = pg.ImageItem(C.T)
-        img.setColorMap(_diverging())
-        img.setLevels((-1, 1))
-        self._p_C.addItem(img)
-        img.setRect(t[0] - 0.5, t[0] - 0.5, (t[-1] - t[0]) + 1, (t[-1] - t[0]) + 1) \
-            if ax == 'frame number' else img.setRect(t[0], t[0], max(t[-1] - t[0], 1), max(t[-1] - t[0], 1))
+        self._img_C.setImage(g['C'].T, autoLevels=False)
+        self._img_C.setLevels((-1, 1))
+        span = max(t[-1] - t[0], 1.0) + (1.0 if ax == 'frame number' else 0.0)
+        off = t[0] - (0.5 if ax == 'frame number' else 0.0)
+        self._img_C.setRect(off, off, span, span)
         self._p_C.setLabel('bottom', ax + ' t₁'); self._p_C.setLabel('left', ax + ' t₂')
+        self._p_C.autoRange()
         # z map
         z = g['zmap']
-        zi = pg.ImageItem(z.T)
-        zi.setColorMap(_diverging())
-        lim = float(max(3.0, np.nanpercentile(np.abs(z), 99)))
-        zi.setLevels((-lim, lim))
-        self._p_z.addItem(zi)
-        zi.setRect(0, 0, n, len(g['q']))
+        self._img_z.setImage(z, autoLevels=False)      # axis 0 = frame (x), axis 1 = q bin (y)
+        self._img_z.setLevels((-5, 5))
+        self._img_z.setRect(0, 0, n, len(g['q']))
         self._p_z.setLabel('bottom', 'frame position'); self._p_z.setLabel('left', 'q bin (low → high)')
+        self._p_z.autoRange()
         self._lbl.setText(
             f"E = {g['energy']:.4f} keV · {n} frames ordered by {ax} · reference: first "
             f"{g['n_ref']} · median χ²_red {g['median_chi2']:.2f} (σ × {g['sigma_scale']:.2f}) · "
