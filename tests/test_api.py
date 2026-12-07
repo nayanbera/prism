@@ -162,4 +162,4 @@ def test_frames_1d_h5(tmp_path):
     assert [d['frame'] for d in ds] == [0, 1, 2]
     assert ds[2]['energy'] == pytest.approx(12.0) and len(ds[1]['q']) == 49
     assert load_file(p, frame=1)['frame'] == 1
-    assert api.load_datasets([p])[0]['energy'] == pytest.approx(11.8)
+    assert px.load_datasets([p])[0]['energy'] == pytest.approx(11.8)
