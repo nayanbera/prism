@@ -21,6 +21,11 @@ Commands (all print a JSON summary on stdout, so they chain in shell scripts / p
                                            energy dependence vs time evolution in an energy scan
                                            (drift bound, early/late halves, revisited energies);
                                            with --element also decomposes early and late halves
+  suggest-energy [FILES...] --element "Au L3" [--kk ...] [--emin keV --emax keV] [--step-ev 5]
+             [--exclude-ev 2] [--target 0.1] [--exposure 1] [--dose-boost 0] [--criterion variance|logdet]
+             [--initial N] [--out report.json]
+                                           which energy to measure next for an unambiguous
+                                           decomposition (--initial N: starting energies, no data)
   decompose  FILES... --element "Au L3" [--element ...] [--kk FILE.dat:Au:L3:transmission | --kk-db NAME]
              [--subtract plateau --fluor-q 0.1,0.145] [--qrange a,b] [--n-points N]
              [--method WLS|OLS] [--no-nonneg] [--cs] --out result.npz
@@ -186,6 +191,20 @@ def cmd_energy_time(a):
     _out(out)
 
 
+def cmd_suggest_energy(a):
+    ds = api.load_datasets(a.files) if a.files else []
+    els = _elements_from_args(a)
+    r = api.suggest_energy(ds, els, e_min=a.emin, e_max=a.emax, step_eV=a.step_ev,
+                           exclude_eV=a.exclude_ev, targets=a.target, exposure=a.exposure,
+                           dose_boost=a.dose_boost, criterion=a.criterion, initial=a.initial)
+    out = api.suggest_summary(r)
+    if a.out:
+        with open(a.out, 'w') as fh:
+            json.dump(out, fh, indent=1, default=float)
+        out['report'] = a.out
+    _out(out)
+
+
 def cmd_decompose(a):
     ds = api.load_datasets(a.files)
     els = _elements_from_args(a)
@@ -256,6 +275,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--margin', type=float, default=0.01, help='equivalence margin for revisited energies')
     s.add_argument('--no-rescale', action='store_true'); s.add_argument('--element', action='append')
     s.add_argument('--out'); s.set_defaults(f=cmd_energy_time)
+
+    s = sub.add_parser('suggest-energy'); s.add_argument('files', nargs='*')
+    s.add_argument('--element', action='append', required=True)
+    s.add_argument('--kk', action='append'); s.add_argument('--kk-db', action='append')
+    s.add_argument('--emin', type=float); s.add_argument('--emax', type=float)
+    s.add_argument('--step-ev', type=float, default=5.0); s.add_argument('--exclude-ev', type=float, default=2.0)
+    s.add_argument('--target', type=float, default=0.10, help='wanted relative error of the resonant partials')
+    s.add_argument('--exposure', type=float, default=1.0); s.add_argument('--dose-boost', type=float, default=0.0)
+    s.add_argument('--criterion', default='variance', choices=['variance', 'logdet'])
+    s.add_argument('--initial', type=int, help='N starting energies (no data needed)')
+    s.add_argument('--out'); s.set_defaults(f=cmd_suggest_energy)
 
     s = sub.add_parser('decompose'); s.add_argument('files', nargs='+')
     s.add_argument('--element', action='append', required=True, help="e.g. 'Au L3' (repeat for 2-3 elements)")

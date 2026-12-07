@@ -205,6 +205,31 @@ Verdicts: *time evolution present*, *no significant energy dependence*, *energy 
 artefact excluded within ±margin)* (needs a revisited energy), *… negligible / bounded to ≤ X %*, or
 *… not excluded*.
 
+## Which energy next? (offline experiment design)
+
+**Data tab → Suggest next energy…** (also `prism-cli suggest-energy [FILES] --element "Au L3"`,
+`prism.api.suggest_energy`).  Each frame at energy E adds the row `[1, 2f′, f′² + f″²]` to the linear
+problem `I(q,E) = a(E)·X(q)`; with the frames so far the covariance of the partials at every q is
+`(Σ a aᵀ/σ²)⁻¹`.  For every candidate energy the expected noise of a new frame (counting statistics,
+`σ² = c(q)·I_model/exposure`, `c` measured from your frames, `I_model` from the present decomposition) is
+added and the **relative error of the resonant partials (I_RM, I_RR, …)** is recomputed; the best
+candidate gives the largest reduction per unit cost (`exposure × (1 + dose_boost·f″/f″max)`).  The dialog
+shows the predicted error against energy (with your target, the edge and the measured energies), the
+f′/f″ curves with the suggested energy, and **how many frames** at that energy would reach the target.
+
+* **Starting energies** (no data): `--initial N` gives a well-conditioned set (D-optimal, both sides of the edge).
+* **Fewer distinct energies than partials:** the partials are not determined yet, so energies are ranked by
+  the conditioning of the design (log det) and the dialog says so.
+* **Damage aware:** frames flagged by the equivalence check are left out, and the damage / time-evolution
+  checks add advice (drop the later frames, fresh spot, lower exposure, re-measure a pre-edge reference).
+* Candidates within ±`exclude_eV` of the edge are skipped (default 2 eV); limits, step, target, exposure and
+  criterion (`variance` of the partials or `logdet`) are settable.  Run it between batches and decide.
+
+Limits: greedy (one energy at a time); the partials used for the noise prediction come from the data so
+far, so the first suggestions are the least reliable; f′/f″ of the candidates are taken as exact (their
+uncertainty on the edge is not propagated); multi-element designs use the unified design matrix, an
+approximation of the per-edge fit used by the decomposition.
+
 ## Python API and command line (no GUI)
 
 Everything above is scriptable without Qt: `prism.api` (Python) and `prism-cli`

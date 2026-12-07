@@ -95,6 +95,9 @@ class DataTab(QWidget):
         self._btn_edep = QPushButton('Energy vs time…')
         self._btn_edep.setToolTip('Statistics to separate real energy dependence from time evolution\n'
                                   '(beam damage) in an energy scan with several frames per energy.')
+        self._btn_design = QPushButton('Suggest next energy…')
+        self._btn_design.setToolTip('Which energy to measure next for an unambiguous decomposition,\n'
+                                    'from the frames loaded so far (offline experiment design).')
         self._btn_save_list = QPushButton('Save list…')
         self._btn_save_list.setToolTip(
             'Save the current file list (paths, energies, element selections)\n'
@@ -105,7 +108,7 @@ class DataTab(QWidget):
             'and restores element selections and q-grid settings.')
         self._lbl_status = QLabel()
         for w in (self._btn_add, self._btn_remove, self._btn_clear,
-                  self._btn_sel_all, self._btn_desel_all, self._btn_damage, self._btn_edep,
+                  self._btn_sel_all, self._btn_desel_all, self._btn_damage, self._btn_edep, self._btn_design,
                   self._btn_save_list, self._btn_load_list, self._lbl_status):
             btn_row.addWidget(w)
         btn_row.addStretch()
@@ -356,6 +359,7 @@ class DataTab(QWidget):
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._btn_damage.clicked.connect(self._check_damage)
         self._btn_edep.clicked.connect(self._check_energy_time)
+        self._btn_design.clicked.connect(self._suggest_energy)
         self._btn_save_list.clicked.connect(self._save_filelist)
         self._btn_load_list.clicked.connect(self._load_filelist)
         self._table.itemChanged.connect(self._on_item_changed)
@@ -451,6 +455,26 @@ class DataTab(QWidget):
             return out
 
         EnergyTimeDialog(ds, elements, self).exec()
+
+    def _element_specs(self) -> list:
+        out = []
+        for e in self.active_elements:
+            spec = {'Z': e['Z'], 'shell': e['shell']}
+            ov = self._elem_override[e['index']]
+            if ov is not None:
+                spec['kk'] = ov
+            out.append(spec)
+        return out
+
+    def _suggest_energy(self):
+        from .design_dialog import DesignDialog
+        specs = self._element_specs()
+        if not specs:
+            QMessageBox.information(self, 'Suggest next energy',
+                                    'Choose the resonant element and edge first (element selector above).')
+            return
+        ds = [d for d in self._datasets if d.get('active', True) and d.get('energy') is not None]
+        DesignDialog(ds, specs, self).exec()
 
     def _selected_rows(self) -> set[int]:
         return {i.row() for i in self._table.selectionModel().selectedRows()}

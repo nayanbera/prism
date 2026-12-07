@@ -32,6 +32,7 @@ from .core import ift as _ift
 from .core import io as _io
 from .core import kk as _kk
 from .core import kkdb as _kkdb
+from .core import design as _design
 from .core import edep as _edep
 from .core import stability as _stab
 
@@ -314,6 +315,65 @@ def split_half_decompose(datasets, elements, *, energy_tol_keV: float = 0.002, q
         mean_ratio=np.array([np.sum(a * b / v) / np.sum(a * a / v) if np.sum(a * a / v) > 0 else np.nan
                              for a, b, v in zip(ra['partials'], rb['partials'], var)]),
         z=z, q=ra['q']))
+
+
+# ── experiment design ────────────────────────────────────────────────────────
+
+def suggest_energy(datasets, elements, *, e_min=None, e_max=None, step_eV: float = 5.0,
+                   exclude_eV: float = 2.0, targets=0.10, frac_ok: float = 0.8,
+                   exposure: float = 1.0, dose_boost: float = 0.0, criterion: str = 'variance',
+                   q_range=None, n_q: int = 60, initial=None, top: int = 10) -> dict:
+    """Which energy to measure next for an unambiguous decomposition (offline design).
+
+    ``datasets``: frames measured so far (may be empty).  ``elements``: as for ``decompose``.
+    Candidate energies span [e_min, e_max] keV (default: lowest edge - 300 eV .. highest edge
+    + 700 eV) in ``step_eV`` steps, skipping +-``exclude_eV`` around the edges.  Returns the
+    ranked candidates, the predicted relative errors of the resonant partials, how many
+    frames would be needed, whether ``targets`` (relative error) are met, and damage advice
+    (frames flagged by the equivalence check are left out).  ``initial=N`` instead returns N
+    well-conditioned starting energies (no data needed).  See ``prism.core.design``.
+    """
+    specs = [resolve_element(e) for e in elements]
+    if not specs:
+        raise ValueError('give at least one element')
+    edges = [sp['edge_keV'] for sp in specs]
+    e_min = min(edges) - 0.3 if e_min is None else e_min
+    e_max = max(edges) + 0.7 if e_max is None else e_max
+
+    def fpfpp(E):
+        return [fp_fpp(sp if sp['kk'] is not None else (sp['Z'], sp['shell']), E) for sp in specs]
+
+    def fpp(E):
+        return fpfpp(E)[0][1]
+
+    if initial:
+        return dict(initial_keV=_design.initial_energies(
+            fpfpp, int(initial), n_elements=len(specs), e_min=e_min, e_max=e_max, step_eV=step_eV,
+            edges_keV=edges, exclude_eV=exclude_eV))
+    r = _design.suggest(list(datasets), fpfpp, n_elements=len(specs), e_min=e_min, e_max=e_max,
+                        step_eV=step_eV, edges_keV=edges, exclude_eV=exclude_eV, targets=targets,
+                        frac_ok=frac_ok, q_range=q_range, n_q=n_q, exposure=exposure,
+                        dose_boost=dose_boost, fpp_fn=fpp, criterion=criterion, top=top)
+    r['edges_keV'] = edges
+    r['elements'] = [dict(symbol=sp['symbol'], Z=sp['Z'], shell=sp['shell'], edge_keV=sp['edge_keV'])
+                     for sp in specs]
+    r['fpfpp_fn'] = fpfpp
+    return r
+
+
+def suggest_summary(r: dict) -> dict:
+    """JSON-friendly part of a ``suggest_energy`` result."""
+    if 'initial_keV' in r:
+        return dict(initial_keV=r['initial_keV'])
+    cur = r['current']
+    return dict(
+        best_energy_keV=r['best']['energy_keV'], frames_needed=r['frames_needed'], mode=r['mode'],
+        criterion=r['criterion'], n_frames_used=r['n_frames'], dropped_frames=r['dropped'],
+        targets_met=None if cur is None else cur['met'],
+        current_relative_error=None if cur is None else dict(zip(
+            cur['names'], [float(x) for x in cur['rel_err_median']])),
+        ranked=r['ranked'], messages=r['messages'], advice=r['advice'],
+        measured_energies_keV=None if r['measured_keV'] is None else [float(x) for x in r['measured_keV']])
 
 
 # ── decomposition and IFT ─────────────────────────────────────────────────────
