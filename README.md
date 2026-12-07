@@ -10,13 +10,25 @@ A PyQt6 desktop application for analysing anomalous small-angle X-ray scattering
 
 | Tab | Function |
 |-----|----------|
-| **1 · Data** | Load multi-energy `.dat` files, interpolate to a common q grid, compute f′(E) / f″(E) via xraydb |
+| **1 · Data** | Load multi-energy `.dat` / HDF5 files (one dataset per frame for `entry/frames_1d` files), choose the datasets by **selecting table rows**, interpolate to a common q grid, compute f′(E) / f″(E) via xraydb; fluorescence background; beam-damage, energy-vs-time and next-energy tools (see below) |
 | **2 · Anomalous factors** | Inspect the anomalous dispersion correction per element; optionally replace the tabulated f′/f″ with values estimated from a measured μ(E) edge scan by Kramers–Kronig (see below) |
 | **3 · q-space decomp** | Least-squares decomposition of I(q, E) → partial intensities I_AA, I_AB, I_BB |
 | **4 · IFT** | Morozov-regularised indirect Fourier transform → p(r) PDDFs; chi² tuning, p(D_max)=0 boundary condition, optional background fit |
 | **5 · Export** | Save all results (partials, PDDFs, metadata) to file |
 | **6 · Sim/Fit** | Generate synthetic ASAXS datasets from a multi-shell sphere model; supports N=1–3 elements, lognormal polydispersity, Poissonian noise |
 | **7 · f′/f″ calculation** | Independent of the SAXS data: f′/f″ from a measured absorption edge (Kramers–Kronig), with a database of saved calculations |
+| **8 · CLI console** | The `prism-cli` commands typed inside the GUI, with history, completion and `$FILES` / `$ELEM1..3` tokens |
+
+**Choosing the datasets.** Click rows in the Data table (Ctrl/Shift for several); only the
+selected rows enter the analyses. With nothing selected, all rows are used. *Select all* /
+*Clear selection* are next to the table. Files that hold many frames (HDF5
+`entry/frames_1d`, with `I`, `sigma`, `q_grids`, `raw_energy_kev`, optional `timestamp`) load one row per frame.
+
+**Data-quality and design tools (Data tab buttons):** *Check beam damage…* (frames at one energy
+statistically equivalent?), *Energy vs time…* (real energy dependence versus time evolution; joint
+drift fit), *Suggest next energy…* (offline experiment design); sections below. A step-by-step protocol for
+running an experiment with them by hand is in
+[`docs/ASAXS_manual_workflow.docx`](docs/ASAXS_manual_workflow.docx).
 
 **Fluorescence background (Data tab).** *Method* selects how the energy-dependent
 fluorescence offset is estimated before *Subtract*:
@@ -81,14 +93,14 @@ calibration errors in real data add to this.
 ## Installation
 
 ```bash
-git clone https://github.com/mrinalkb/prism.git
+git clone https://github.com/nayanbera/prism.git
 cd prism
 pip install -e .
 ```
 
 **Requirements:** Python ≥ 3.11, PyQt6, pyqtgraph, numpy, scipy, xraydb
 
-Optional HDF5 export: `pip install -e ".[hdf]"`; tests: `pip install -e ".[test]"` then `pytest`
+HDF5 (reading `.h5` data, NXcanSAS export): `pip install -e ".[hdf]"` (needs `h5py`); tests: `pip install -e ".[test]"` then `pytest` (Bluesky plan tests need `".[beamline]"`, otherwise skipped)
 
 ---
 
