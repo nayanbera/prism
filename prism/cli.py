@@ -16,6 +16,11 @@ Commands (all print a JSON summary on stdout, so they chain in shell scripts / p
                                            beam-damage / time-evolution check: are repeated frames
                                            at one energy statistically equivalent?  (time stamps
                                            if present, else frame number / file-name order)
+  energy-time FILES... [--bins 40] [--qrange a,b] [--margin 0.01] [--no-rescale]
+             [--element "Au L3" ...] [--out report.json]
+                                           energy dependence vs time evolution in an energy scan
+                                           (drift bound, early/late halves, revisited energies);
+                                           with --element also decomposes early and late halves
   decompose  FILES... --element "Au L3" [--element ...] [--kk FILE.dat:Au:L3:transmission | --kk-db NAME]
              [--subtract plateau --fluor-q 0.1,0.145] [--qrange a,b] [--n-points N]
              [--method WLS|OLS] [--no-nonneg] [--cs] --out result.npz
@@ -162,6 +167,25 @@ def cmd_damage(a):
     _out(out)
 
 
+def cmd_energy_time(a):
+    ds = api.load_datasets(a.files)
+    qr = _floats(a.qrange) if a.qrange else None
+    res = api.check_energy_time(ds, n_bins=a.bins, q_range=qr, rescale_sigma=not a.no_rescale,
+                                margin=a.margin)
+    out = api.energy_time_summary(res)
+    if a.element:
+        sp = api.split_half_decompose(ds, a.element, q_range=qr, rescale_sigma=not a.no_rescale)
+        c = sp['compare']
+        out['split_half'] = dict(partials=list(c['names']), chi2_red=c['chi2_red'].tolist(),
+                                 late_vs_early_slope=c['mean_ratio'].tolist(),
+                                 sigma_scale=sp['sigma_scale'])
+    if a.out:
+        with open(a.out, 'w') as fh:
+            json.dump(out, fh, indent=1, default=float)
+        out['report'] = a.out
+    _out(out)
+
+
 def cmd_decompose(a):
     ds = api.load_datasets(a.files)
     els = _elements_from_args(a)
@@ -226,6 +250,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--no-rescale', action='store_true', help='do not rescale sigma to chi2_red=1 on early frames')
     s.add_argument('--verbose', action='store_true', help='list the files of every group')
     s.add_argument('--out'); s.set_defaults(f=cmd_damage)
+
+    s = sub.add_parser('energy-time'); s.add_argument('files', nargs='+')
+    s.add_argument('--bins', type=int, default=40); s.add_argument('--qrange')
+    s.add_argument('--margin', type=float, default=0.01, help='equivalence margin for revisited energies')
+    s.add_argument('--no-rescale', action='store_true'); s.add_argument('--element', action='append')
+    s.add_argument('--out'); s.set_defaults(f=cmd_energy_time)
 
     s = sub.add_parser('decompose'); s.add_argument('files', nargs='+')
     s.add_argument('--element', action='append', required=True, help="e.g. 'Au L3' (repeat for 2-3 elements)")

@@ -92,6 +92,9 @@ class DataTab(QWidget):
         self._btn_damage.setToolTip('Test whether repeated frames at the same energy are\n'
                                     'statistically equivalent (no time evolution / radiation damage).\n'
                                     'Uses the selected rows (all rows if none selected).')
+        self._btn_edep = QPushButton('Energy vs time…')
+        self._btn_edep.setToolTip('Statistics to separate real energy dependence from time evolution\n'
+                                  '(beam damage) in an energy scan with several frames per energy.')
         self._btn_save_list = QPushButton('Save list…')
         self._btn_save_list.setToolTip(
             'Save the current file list (paths, energies, element selections)\n'
@@ -102,7 +105,7 @@ class DataTab(QWidget):
             'and restores element selections and q-grid settings.')
         self._lbl_status = QLabel()
         for w in (self._btn_add, self._btn_remove, self._btn_clear,
-                  self._btn_sel_all, self._btn_desel_all, self._btn_damage,
+                  self._btn_sel_all, self._btn_desel_all, self._btn_damage, self._btn_edep,
                   self._btn_save_list, self._btn_load_list, self._lbl_status):
             btn_row.addWidget(w)
         btn_row.addStretch()
@@ -352,6 +355,7 @@ class DataTab(QWidget):
         self._btn_desel_all.clicked.connect(self._table.clearSelection)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._btn_damage.clicked.connect(self._check_damage)
+        self._btn_edep.clicked.connect(self._check_energy_time)
         self._btn_save_list.clicked.connect(self._save_filelist)
         self._btn_load_list.clicked.connect(self._load_filelist)
         self._table.itemChanged.connect(self._on_item_changed)
@@ -426,6 +430,27 @@ class DataTab(QWidget):
             self._on_selection_changed()
 
         StabilityDialog([self._datasets[r] for r in rows], select, self).exec()
+
+    def _check_energy_time(self):
+        from .edep_dialog import EnergyTimeDialog
+        ds = [d for d in self._datasets if d.get('active', True) and d.get('energy') is not None]
+        if len(ds) < 6 or len({round(d['energy'], 4) for d in ds}) < 2:
+            QMessageBox.information(self, 'Energy vs time',
+                                    'Needs at least 2 energies and several frames (load the frames '
+                                    'of all energies; select rows to restrict).')
+            return
+
+        def elements():
+            out = []
+            for e in self.active_elements:
+                spec = {'Z': e['Z'], 'shell': e['shell']}
+                ov = self._elem_override[e['index']]
+                if ov is not None:
+                    spec['kk'] = ov
+                out.append(spec)
+            return out
+
+        EnergyTimeDialog(ds, elements, self).exec()
 
     def _selected_rows(self) -> set[int]:
         return {i.row() for i in self._table.selectionModel().selectedRows()}

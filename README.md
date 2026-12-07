@@ -169,6 +169,35 @@ dependence by the decomposition.  **Data tab → Check beam damage…** (also `p
 Limits: the frame number is not a dose (equal exposure per frame is assumed without time stamps);
 it needs repeats at one energy (e.g. repeat the first/last energy or interleave a reference energy).
 
+## Energy dependence versus time evolution (beam damage) in an energy scan
+
+**Data tab → Energy vs time…** (also `prism-cli energy-time FILES [--element "Au L3"]`,
+`prism.api.check_energy_time`, `prism.api.split_half_decompose`).  Needs several frames per energy.
+In a monotonic scan (all frames at E1, then E2, …) "later" means "higher energy", so no test can
+*prove* that time plays no role; what it can do:
+
+* **Energy effect:** frame scatter within an energy sets the noise (σ is rescaled to it); the mean
+  curves at the different energies are compared with the reference energy (χ² between energies, band
+  ratios I(E)/I(ref) in a low/mid/high q band).
+* **Bound on a time artefact:** the drift rate *within* each energy (free of any energy effect),
+  pooled, is extrapolated over the whole scan duration: a constant-rate artefact cannot exceed
+  `(|slope| + 1.96 err) × T_scan` (95 %).  The dialog compares it with the largest energy-dependent
+  change per band and reports the fraction of the energy effect a time artefact could explain.
+  Assumes the damage rate does not change with energy (absorbed dose rises above the edge).
+* **Early/late halves:** the frames at every energy are split in two halves (same energies at two
+  different times).  The halves must reproduce the energy profile; χ²(late − early) per energy, the
+  pooled shift per band and the correlation of the two profiles are reported.  **Early vs late
+  decomposition…** decomposes the two halves separately with the Data tab's elements and compares the
+  partial intensities (χ²_red of the difference, regression slope late vs early).
+* **Revisited energies:** if an energy is measured again later (e.g. the first one at the end), the
+  first and last run are compared and tested for equivalence within a margin you set.  This is the
+  only part that can show that nothing changed during the scan; add such a repeat (or a reverse pass,
+  or an interleaved order) to the scan if you need a conclusive answer.
+
+Verdicts: *time evolution present*, *no significant energy dependence*, *energy dependence (time
+artefact excluded within ±margin)* (needs a revisited energy), *… negligible / bounded to ≤ X %*, or
+*… not excluded*.
+
 ## Python API and command line (no GUI)
 
 Everything above is scriptable without Qt: `prism.api` (Python) and `prism-cli`

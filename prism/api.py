@@ -32,6 +32,7 @@ from .core import ift as _ift
 from .core import io as _io
 from .core import kk as _kk
 from .core import kkdb as _kkdb
+from .core import edep as _edep
 from .core import stability as _stab
 
 KKResult = _kk.KKResult
@@ -255,6 +256,64 @@ def check_stability(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40
 
 def stability_summary(result: dict) -> list[dict]:
     return _stab.summary(result)
+
+
+def check_energy_time(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40, q_range=None,
+                      rescale_sigma: bool = True, margin: float = 0.01, ref_energy=None) -> dict:
+    """Energy dependence versus time evolution in an energy scan (several frames per energy).
+
+    Tests the energy effect against the frame scatter, bounds what a time artefact could
+    contribute from the within-energy drift, compares early and late halves of the frames at
+    every energy, and checks revisited energies for equivalence (see ``prism.core.edep``).
+    """
+    return _edep.analyze(datasets, energy_tol_keV=energy_tol_keV, n_bins=n_bins, q_range=q_range,
+                         rescale_sigma=rescale_sigma, margin=margin, ref_energy=ref_energy)
+
+
+def energy_time_summary(result: dict) -> dict:
+    return _edep.summary(result)
+
+
+def split_half_decompose(datasets, elements, *, energy_tol_keV: float = 0.002, q_range=None,
+                         n_points=None, rescale_sigma: bool = True, **decompose_kw) -> dict:
+    """Decompose the EARLY and the LATE half of the frames at every energy separately.
+
+    Same energies, two different times: if the partial intensities agree, the energy
+    dependence is reproducible and not a time artefact.  Returns
+    ``{'early': result, 'late': result, 'compare': {...}}``; ``compare`` has, per partial,
+    the reduced chi^2 of (early - late) over q, the weighted regression slope late = k*early
+    (``mean_ratio``, ~1 if they agree) and z(q).  Needs at least 3 energies with at least 2 frames each.
+    """
+    ds = [d for d in datasets if d.get('energy') is not None]
+    E = np.array([d['energy'] for d in ds], float)
+    qmin, qmax = (None, None) if q_range is None else q_range
+    q, I, sg = _io.interpolate_to_common_q(ds, qmin, qmax, n_points)
+    scale = _edep.sigma_scale(ds, energy_tol_keV=energy_tol_keV) if rescale_sigma else 1.0
+    sg = sg * scale
+    early, late = [], []
+    for g in _stab.group_by_energy(E, energy_tol_keV):
+        if len(g) < 2:
+            continue
+        idx, _, _ = _stab.order_group(ds, g)
+        h = len(idx) // 2
+        for sel, out, tag in ((idx[:h], early, 'early'), (idx[len(idx) - h:], late, 'late')):
+            w = 1.0 / np.maximum(sg[sel], 1e-30) ** 2
+            out.append(dict(q=q, I=(w * I[sel]).sum(0) / w.sum(0), sigma=1.0 / np.sqrt(w.sum(0)),
+                            energy=float(np.mean(E[sel])), path=tag))
+    if len(early) < 3:
+        raise ValueError('need at least 3 energies with at least 2 frames each')
+    kw = dict(decompose_kw)
+    ra = decompose(early, elements, **kw)
+    rb = decompose(late, elements, **kw)
+    d = ra['partials'] - rb['partials']
+    var = ra['errors'] ** 2 + rb['errors'] ** 2
+    z = d / np.sqrt(np.maximum(var, 1e-300))
+    w = 1.0 / np.maximum(var, 1e-300)
+    return dict(early=ra, late=rb, sigma_scale=scale, compare=dict(
+        names=ra['names'], chi2_red=np.mean(z ** 2, axis=1),
+        mean_ratio=np.array([np.sum(a * b / v) / np.sum(a * a / v) if np.sum(a * a / v) > 0 else np.nan
+                             for a, b, v in zip(ra['partials'], rb['partials'], var)]),
+        z=z, q=ra['q']))
 
 
 # ── decomposition and IFT ─────────────────────────────────────────────────────
