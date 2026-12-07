@@ -37,14 +37,13 @@ class DataTab(QWidget):
     fp_fpp_ready     = pyqtSignal(list)   # list of {'Z','label','fp','fpp'} dicts
     kk_requested     = pyqtSignal(int, int, str)   # element slot, Z, shell -> open f'/f'' tab
 
-    # Column indices — col 0 is the ✓ checkbox (Use), rest are info
-    _COL_USE    = 0
-    _COL_ENERGY = 1
-    _COL_QRANGE = 2
-    _COL_NPTS   = 3
-    _COL_SNR    = 4
-    _COL_FILE   = 5
-    COLS = ['Use', 'Energy (keV)', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
+    # Column indices (rows are selected to choose what is analysed)
+    _COL_ENERGY = 0
+    _COL_QRANGE = 1
+    _COL_NPTS   = 2
+    _COL_SNR    = 3
+    _COL_FILE   = 4
+    COLS = ['Energy (keV)', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -85,9 +84,10 @@ class DataTab(QWidget):
         self._btn_remove    = QPushButton('Remove selected')
         self._btn_clear     = QPushButton('Clear all')
         self._btn_sel_all   = QPushButton('Select all')
-        self._btn_sel_all.setToolTip("Tick the 'Use' box of every dataset.")
-        self._btn_desel_all = QPushButton('Deselect all')
-        self._btn_desel_all.setToolTip("Untick the 'Use' box of every dataset.")
+        self._btn_sel_all.setToolTip('Select every row (Ctrl/Shift-click selects several).')
+        self._btn_desel_all = QPushButton('Clear selection')
+        self._btn_desel_all.setToolTip('Unselect all rows.  With no rows selected, ALL datasets '
+                                       'are analysed.')
         self._btn_save_list = QPushButton('Save list…')
         self._btn_save_list.setToolTip(
             'Save the current file list (paths, energies, element selections)\n'
@@ -176,7 +176,6 @@ class DataTab(QWidget):
         self._table = QTableWidget(0, len(self.COLS))
         self._table.setHorizontalHeaderLabels(self.COLS)
         hdr = self._table.horizontalHeader()
-        hdr.setSectionResizeMode(self._COL_USE,    QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_ENERGY, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_QRANGE, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_NPTS,   QHeaderView.ResizeMode.ResizeToContents)
@@ -186,6 +185,7 @@ class DataTab(QWidget):
         self._table.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
         left_lay.addWidget(self._table)
 
@@ -344,8 +344,9 @@ class DataTab(QWidget):
         self._btn_add.clicked.connect(self._add_files)
         self._btn_remove.clicked.connect(self._remove_selected)
         self._btn_clear.clicked.connect(self._clear)
-        self._btn_sel_all.clicked.connect(lambda: self._set_all_active(True))
-        self._btn_desel_all.clicked.connect(lambda: self._set_all_active(False))
+        self._btn_sel_all.clicked.connect(self._table.selectAll)
+        self._btn_desel_all.clicked.connect(self._table.clearSelection)
+        self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._btn_save_list.clicked.connect(self._save_filelist)
         self._btn_load_list.clicked.connect(self._load_filelist)
         self._table.itemChanged.connect(self._on_item_changed)
@@ -376,7 +377,7 @@ class DataTab(QWidget):
         for p in paths:
             try:
                 for ds in load_many(p):
-                    ds['active'] = True      # "Use" checkbox state
+                    ds['active'] = True      # derived from the row selection
                     self._datasets.append(ds)
             except Exception as e:
                 QMessageBox.warning(self, 'Load error', f'{Path(p).name}: {e}')
@@ -391,24 +392,36 @@ class DataTab(QWidget):
                 'Click a row in the table to select it (Ctrl/Shift-click for '
                 'several), then press Remove selected.')
             return
+        self._table.blockSignals(True)
         for r in rows:
             self._table.removeRow(r)
             curve = self._curves.pop(r)
             self._pw.removeItem(curve)
             self._datasets.pop(r)
+        self._table.blockSignals(False)
+        self._table.clearSelection()
         self._sort_and_emit()
 
-    def _set_all_active(self, checked: bool):
-        """Tick/untick the Use box of every dataset (one downstream update)."""
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        self._table.blockSignals(True)
+    def _selected_rows(self) -> set[int]:
+        return {i.row() for i in self._table.selectionModel().selectedRows()}
+
+    def _apply_selection(self):
+        """Selected rows are analysed; with nothing selected every row is."""
+        sel = self._selected_rows()
         for r, ds in enumerate(self._datasets):
-            ds['active'] = checked
-            self._table.item(r, self._COL_USE).setCheckState(state)
+            on = (not sel) or r in sel
+            ds['active'] = on
             if r < len(self._curves):
-                self._curves[r].setVisible(checked)
-                self._curves[r].setOpacity(1.0 if checked else 0.25)
-        self._table.blockSignals(False)
+                self._curves[r].setOpacity(1.0 if on else 0.2)
+        n = len(self._datasets)
+        n_on = sum(1 for d in self._datasets if d.get('active', True))
+        self._lbl_status.setText(f'{n} datasets loaded, {n_on} used'
+                                 + ('' if sel else ' (none selected: all used)'))
+
+    def _on_selection_changed(self):
+        if self._table.signalsBlocked():
+            return
+        self._apply_selection()
         self._emit_active()
 
     def _clear(self):
@@ -425,17 +438,7 @@ class DataTab(QWidget):
             return
         col = item.column()
 
-        if col == self._COL_USE:
-            # Checkbox toggled
-            checked = item.checkState() == Qt.CheckState.Checked
-            self._datasets[row]['active'] = checked
-            if row < len(self._curves):
-                c = self._curves[row]
-                c.setVisible(checked)
-                c.setOpacity(1.0 if checked else 0.25)
-            self._emit_active()
-
-        elif col == self._COL_ENERGY:
+        if col == self._COL_ENERGY:
             try:
                 e = float(item.text())
                 self._datasets[row]['energy'] = e
@@ -1089,14 +1092,6 @@ class DataTab(QWidget):
         r = self._table.rowCount()
         self._table.insertRow(r)
 
-        # ✓ checkbox
-        chk = QTableWidgetItem()
-        chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
-                     | Qt.ItemFlag.ItemIsSelectable)
-        chk.setCheckState(
-            Qt.CheckState.Checked if ds.get('active', True) else Qt.CheckState.Unchecked)
-        self._table.setItem(r, self._COL_USE, chk)
-
         # Info columns
         e_str  = f"{ds['energy']:.4f}" if ds['energy'] is not None else '?'
         qrange = f"{ds['q'].min():.4f}–{ds['q'].max():.4f}"
@@ -1116,14 +1111,12 @@ class DataTab(QWidget):
         # Plot curve
         rgb = self._row_color(idx, total)
         col_obj = pg.mkColor(*rgb)
-        active = ds.get('active', True)
         mask = ds['I'] > 0
         c = self._pw.plot(
             ds['q'][mask], ds['I'][mask],
             pen=pg.mkPen(col_obj, width=1.5),
-            name=e_str if active else None,
+            name=e_str,
         )
-        c.setVisible(active)
         self._curves.append(c)
 
     def _recolor_curves(self):
@@ -1270,12 +1263,15 @@ class DataTab(QWidget):
         for i, ds in enumerate(self._datasets):
             self._append_row(ds, i, total)
 
+        # restore the selection from the 'active' flags (all active = nothing selected)
+        if not all(d.get('active', True) for d in self._datasets):
+            sm = self._table.selectionModel()
+            for r, d in enumerate(self._datasets):
+                if d.get('active', True):
+                    sm.select(self._table.model().index(r, 0),
+                              sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
         self._table.blockSignals(False)
-
-        n = total
-        n_active = sum(1 for d in self._datasets if d.get('active', True))
-        self._lbl_status.setText(
-            f'{n} datasets loaded, {n_active} active')
+        self._apply_selection()
 
         # Auto-set q range from active datasets
         active = [d for d in self._datasets if d.get('active', True)]

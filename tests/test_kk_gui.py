@@ -280,3 +280,22 @@ def test_console_tab(win, app, tmp_path):
     c.run('edge-info Au L3')
     assert 'still running' in c.text()
     loop.exec()
+
+
+def test_row_selection_chooses_datasets(win):
+    dt = win._data_tab
+    n = len(dt._datasets)
+    assert n >= 5 and dt._table.columnCount() == 5
+    assert len(dt.energies()) == n                      # nothing selected -> all used
+    dt._table.selectRow(1)
+    sm, md = dt._table.selectionModel(), dt._table.model()
+    for r in (3, 4):
+        sm.select(md.index(r, 0), sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+    assert len(dt.energies()) == 3
+    assert dt.energies() == [dt._datasets[r]['energy'] for r in (1, 3, 4)]
+    dt._table.clearSelection()
+    assert len(dt.energies()) == n
+    dt._table.selectRow(0)
+    dt._table.selectRow(2)
+    dt._remove_selected()
+    assert len(dt._datasets) == n - 1 and len(dt.energies()) == n - 1
