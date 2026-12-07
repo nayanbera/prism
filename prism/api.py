@@ -91,10 +91,10 @@ def load_datasets(paths, energies=None) -> list[dict]:
         raise ValueError('energies must match paths')
     out = []
     for i, p in enumerate(paths):
-        ds = _io.load_file(p, None if energies is None else float(energies[i]))
-        if ds['energy'] is None:
-            raise ValueError(f'{Path(p).name}: no energy found in header/filename; pass energies=')
-        out.append(ds)
+        for ds in _io.load_many(p, None if energies is None else float(energies[i])):
+            if ds['energy'] is None:
+                raise ValueError(f'{Path(p).name}: no energy found in header/filename; pass energies=')
+            out.append(ds)
     return sorted(out, key=lambda d: d['energy'])
 
 

@@ -72,6 +72,8 @@ def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
 
     path = Path(path)
     with h5py.File(path, 'r') as f:
+        if _is_frames_1d(f):
+            return load_frames_1d(path, energy)[0]
         def _find(f, name):
             results = []
             f.visititems(lambda k, v: results.append(k)
@@ -102,10 +104,59 @@ def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
                 energy=energy, path=str(path))
 
 
-def load_file(path: str | Path, energy: float | None = None) -> dict:
-    """Auto-detect format and load."""
+def _is_frames_1d(f) -> bool:
+    g = f.get('entry/frames_1d')
+    return g is not None and all(k in g for k in ('I', 'q_grids', 'raw_energy_kev'))
+
+
+def load_frames_1d(path: str | Path, energy: float | None = None,
+                   frame: int | None = None) -> list[dict]:
+    """Load the per-frame 1-D curves of an online-reduction file (entry/frames_1d).
+
+    One dataset per frame: q from ``q_grids[q_index]``, I and sigma, energy from
+    ``raw_energy_kev`` (keV) unless ``energy`` is given.  ``frame`` selects one frame.
+    """
+    import h5py
+    path = Path(path)
+    out = []
+    with h5py.File(path, 'r') as f:
+        g = f['entry/frames_1d']
+        I, E = g['I'][()], g['raw_energy_kev'][()]
+        sg = g['sigma'][()] if 'sigma' in g else np.sqrt(np.abs(I))
+        qg = g['q_grids'][()]
+        qi = g['q_index'][()] if 'q_index' in g else np.zeros(len(I), int)
+        names = ([n.decode() if isinstance(n, bytes) else str(n) for n in g['source_name'][()]]
+                 if 'source_name' in g else [''] * len(I))
+        for k in ([frame] if frame is not None else range(len(I))):
+            q = qg[int(qi[k])]
+            m = (q > 0) & (I[k] > 0) & (sg[k] > 0) & np.isfinite(I[k]) & np.isfinite(sg[k])
+            out.append(dict(q=q[m].astype(float), I=I[k][m].astype(float),
+                            sigma=sg[k][m].astype(float),
+                            energy=float(E[k]) if energy is None else energy,
+                            path=str(path), frame=int(k), label=names[k]))
+    return out
+
+
+def load_many(path: str | Path, energy: float | None = None) -> list[dict]:
+    """Load every curve in a file: one for text/NXcanSAS, one per frame for frames_1d files."""
     path = Path(path)
     if path.suffix.lower() in ('.h5', '.hdf5', '.nxs', '.nx'):
+        try:
+            import h5py
+            with h5py.File(path, 'r') as f:
+                if _is_frames_1d(f):
+                    return load_frames_1d(path, energy)
+        except ImportError:
+            raise ImportError("h5py is required for HDF5 support: pip install h5py")
+    return [load_file(path, energy)]
+
+
+def load_file(path: str | Path, energy: float | None = None, frame: int | None = None) -> dict:
+    """Auto-detect format and load (``frame`` picks one frame of a frames_1d file)."""
+    path = Path(path)
+    if path.suffix.lower() in ('.h5', '.hdf5', '.nxs', '.nx'):
+        if frame is not None:
+            return load_frames_1d(path, energy, frame)[0]
         return load_nxcansas(path, energy)
     return load_txt(path, energy)
 

@@ -143,3 +143,23 @@ def test_cli_end_to_end(tmp_path, capsys):
     assert rc == 0 and np.load(tmp_path / 'i.npz')['p_MM'].size == 200
     rc, out, err = _run(capsys, 'decompose', tmp_path / 'missing.dat', '--element', 'Au L3', '--out', tmp_path / 'x.npz')
     assert rc == 1 and 'error' in err
+
+
+def test_frames_1d_h5(tmp_path):
+    h5py = pytest.importorskip('h5py')
+    from prism.core.io import load_many, load_file
+    q = np.linspace(0.01, 0.5, 50)
+    I = np.vstack([100 / (1 + (q * 30) ** 2) + k for k in range(3)]).astype('f4')
+    I[1, 5] = np.nan
+    p = tmp_path / 'x_frames_1d.h5'
+    with h5py.File(p, 'w') as f:
+        g = f.create_group('entry/frames_1d')
+        g['I'], g['sigma'] = I, np.sqrt(I).astype('f4')
+        g['q_grids'], g['q_index'] = q[None, :], np.zeros(3, 'i4')
+        g['raw_energy_kev'] = [11.8, 11.9, 12.0]
+        g['source_name'] = np.array([b'a', b'b', b'c'], dtype=object)
+    ds = load_many(p)
+    assert [d['frame'] for d in ds] == [0, 1, 2]
+    assert ds[2]['energy'] == pytest.approx(12.0) and len(ds[1]['q']) == 49
+    assert load_file(p, frame=1)['frame'] == 1
+    assert api.load_datasets([p])[0]['energy'] == pytest.approx(11.8)

@@ -12,7 +12,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 import pyqtgraph as pg
 
-from .core.io import load_file, interpolate_to_common_q
+from .core.io import load_file, load_many, interpolate_to_common_q
 from .core.crosshair import add_crosshair
 from .core import fluor as _fluor_core
 from .core import kk as _kk
@@ -375,9 +375,9 @@ class DataTab(QWidget):
             'Data files (*.dat *.txt *.chi *.h5 *.hdf5 *.nxs);;All files (*)')
         for p in paths:
             try:
-                ds = load_file(p)
-                ds['active'] = True          # "Use" checkbox state
-                self._datasets.append(ds)
+                for ds in load_many(p):
+                    ds['active'] = True      # "Use" checkbox state
+                    self._datasets.append(ds)
             except Exception as e:
                 QMessageBox.warning(self, 'Load error', f'{Path(p).name}: {e}')
         self._sort_and_emit()
@@ -1103,7 +1103,7 @@ class DataTab(QWidget):
         snr    = float(np.median(ds['sigma'] / np.maximum(ds['I'], 1e-30)))
 
         for col, val in enumerate([e_str, qrange, str(len(ds['q'])), f'{snr:.3f}',
-                                    Path(ds['path']).name],
+                                    Path(ds['path']).name + (f"  [frame {ds['frame']}]" if ds.get('frame') is not None else '')],
                                    start=self._COL_ENERGY):
             it = QTableWidgetItem(val)
             if col != self._COL_ENERGY:
@@ -1151,6 +1151,7 @@ class DataTab(QWidget):
                 {
                     'path': str(ds['path']),
                     'energy': ds.get('energy'),
+                    'frame': ds.get('frame'),
                     'active': bool(ds.get('active', True)),
                 }
                 for ds in self._datasets
@@ -1232,7 +1233,7 @@ class DataTab(QWidget):
         for entry in data.get('files', []):
             p = entry.get('path', '')
             try:
-                ds = load_file(p)
+                ds = load_file(p, frame=entry.get('frame'))
                 ds['energy'] = entry.get('energy')
                 ds['active'] = bool(entry.get('active', True))
                 self._datasets.append(ds)

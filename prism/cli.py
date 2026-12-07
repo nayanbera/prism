@@ -128,6 +128,8 @@ def cmd_fluor(a):
     written = []
     for d in out:
         base = os.path.splitext(os.path.basename(d['path']))[0]
+        if d.get('frame') is not None:
+            base += f"_f{d['frame']:04d}"
         p = os.path.join(a.out_dir, f'{base}_fsub.dat')
         np.savetxt(p, np.column_stack([d['q'], d['I'], d['sigma']]), fmt='%.8g',
                    header=f"energy {d['energy']:.6f}\nq I sigma  (fluorescence shift {d.get('fluor_shift', 0):.6g} removed)")
