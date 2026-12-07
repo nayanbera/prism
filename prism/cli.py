@@ -12,6 +12,10 @@ Commands (all print a JSON summary on stdout, so they chain in shell scripts / p
   fluor      FILES... --element "Au L3" --method plateau|xrf|absorption --qrange 0.1,0.145
              [--xrf xrf.dat --xrf-cols 0,1[,2]] --out-dir DIR
                                            write fluorescence-subtracted copies of the files
+  damage     FILES... [--bins 40] [--qrange a,b] [--tol 0.002] [--no-rescale] [--out report.json]
+                                           beam-damage / time-evolution check: are repeated frames
+                                           at one energy statistically equivalent?  (time stamps
+                                           if present, else frame number / file-name order)
   decompose  FILES... --element "Au L3" [--element ...] [--kk FILE.dat:Au:L3:transmission | --kk-db NAME]
              [--subtract plateau --fluor-q 0.1,0.145] [--qrange a,b] [--n-points N]
              [--method WLS|OLS] [--no-nonneg] [--cs] --out result.npz
@@ -139,6 +143,25 @@ def cmd_fluor(a):
     _out(info)
 
 
+def cmd_damage(a):
+    ds = api.load_datasets(a.files)
+    res = api.check_stability(ds, energy_tol_keV=a.tol, n_bins=a.bins, q_range=_floats(a.qrange) if a.qrange else None,
+                              rescale_sigma=not a.no_rescale)
+    rows = api.stability_summary(res)
+    for r, g in zip(rows, res['groups']):
+        r['files'] = [ds[i]['path'] + (f"#{ds[i]['frame']}" if ds[i].get('frame') is not None else '')
+                      for i in g['indices']]
+    out = dict(groups=rows)
+    if a.out:
+        with open(a.out, 'w') as fh:
+            json.dump(out, fh, indent=1, default=float)
+        out['report'] = a.out
+    if not a.verbose:
+        for r in rows:
+            r.pop('files', None)
+    _out(out)
+
+
 def cmd_decompose(a):
     ds = api.load_datasets(a.files)
     els = _elements_from_args(a)
@@ -196,6 +219,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--method', default='plateau', choices=['plateau', 'xrf', 'absorption'])
     s.add_argument('--qrange', default='0.1,0.145'); s.add_argument('--out-dir', required=True)
     common_fluor(s); s.set_defaults(f=cmd_fluor)
+
+    s = sub.add_parser('damage'); s.add_argument('files', nargs='+')
+    s.add_argument('--bins', type=int, default=40); s.add_argument('--qrange')
+    s.add_argument('--tol', type=float, default=0.002, help='energy tolerance (keV) for "same energy"')
+    s.add_argument('--no-rescale', action='store_true', help='do not rescale sigma to chi2_red=1 on early frames')
+    s.add_argument('--verbose', action='store_true', help='list the files of every group')
+    s.add_argument('--out'); s.set_defaults(f=cmd_damage)
 
     s = sub.add_parser('decompose'); s.add_argument('files', nargs='+')
     s.add_argument('--element', action='append', required=True, help="e.g. 'Au L3' (repeat for 2-3 elements)")

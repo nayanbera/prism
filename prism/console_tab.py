@@ -19,7 +19,7 @@ from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextEdit,
                              QVBoxLayout, QWidget)
 
-_COMMANDS = ['edge-info', 'fpfpp', 'kk', 'db', 'fluor', 'decompose', 'ift']
+_COMMANDS = ['edge-info', 'fpfpp', 'kk', 'db', 'fluor', 'damage', 'decompose', 'ift']
 _BUILTINS = ['help', 'clear', 'cd', 'pwd', 'ls', 'history', 'stop']
 _HIST_FILE = os.path.join(os.path.expanduser('~'), '.prism', 'console_history')
 _HIST_MAX = 200

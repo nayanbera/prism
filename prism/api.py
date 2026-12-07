@@ -32,6 +32,7 @@ from .core import ift as _ift
 from .core import io as _io
 from .core import kk as _kk
 from .core import kkdb as _kkdb
+from .core import stability as _stab
 
 KKResult = _kk.KKResult
 _SIGNALS = ('transmission', 'fluorescence', 'mu')
@@ -233,6 +234,27 @@ def subtract_fluorescence(datasets, elements, *, method: str = 'plateau', q_rang
             d['fluor_shift'] = float(sh)
     info['shift'] = shift.tolist()
     return ds, info
+
+
+# ── beam damage / time evolution ──────────────────────────────────────────────
+
+def check_stability(datasets, *, energy_tol_keV: float = 0.002, n_bins: int = 40, q_range=None,
+                    rescale_sigma: bool = True, n_ref=None, n_blocks=None, p_flag: float = 1e-3,
+                    z_trend: float = 3.0) -> dict:
+    """Are repeated frames at the same energy statistically equivalent (no beam damage)?
+
+    Frames are ordered by their ``time`` (s or ISO string) when all have one, else by
+    frame number / file-name order.  Returns ``{'groups': [...]}``; see
+    ``prism.core.stability`` for the statistics.  ``stability_summary`` gives a JSON-able
+    table.
+    """
+    return _stab.check(datasets, energy_tol_keV=energy_tol_keV, n_bins=n_bins, q_range=q_range,
+                       rescale_sigma=rescale_sigma, n_ref=n_ref, n_blocks=n_blocks,
+                       p_flag=p_flag, z_trend=z_trend)
+
+
+def stability_summary(result: dict) -> list[dict]:
+    return _stab.summary(result)
 
 
 # ── decomposition and IFT ─────────────────────────────────────────────────────

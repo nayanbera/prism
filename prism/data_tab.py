@@ -88,6 +88,10 @@ class DataTab(QWidget):
         self._btn_desel_all = QPushButton('Clear selection')
         self._btn_desel_all.setToolTip('Unselect all rows.  With no rows selected, ALL datasets '
                                        'are analysed.')
+        self._btn_damage = QPushButton('Check beam damage…')
+        self._btn_damage.setToolTip('Test whether repeated frames at the same energy are\n'
+                                    'statistically equivalent (no time evolution / radiation damage).\n'
+                                    'Uses the selected rows (all rows if none selected).')
         self._btn_save_list = QPushButton('Save list…')
         self._btn_save_list.setToolTip(
             'Save the current file list (paths, energies, element selections)\n'
@@ -98,7 +102,7 @@ class DataTab(QWidget):
             'and restores element selections and q-grid settings.')
         self._lbl_status = QLabel()
         for w in (self._btn_add, self._btn_remove, self._btn_clear,
-                  self._btn_sel_all, self._btn_desel_all,
+                  self._btn_sel_all, self._btn_desel_all, self._btn_damage,
                   self._btn_save_list, self._btn_load_list, self._lbl_status):
             btn_row.addWidget(w)
         btn_row.addStretch()
@@ -347,6 +351,7 @@ class DataTab(QWidget):
         self._btn_sel_all.clicked.connect(self._table.selectAll)
         self._btn_desel_all.clicked.connect(self._table.clearSelection)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
+        self._btn_damage.clicked.connect(self._check_damage)
         self._btn_save_list.clicked.connect(self._save_filelist)
         self._btn_load_list.clicked.connect(self._load_filelist)
         self._table.itemChanged.connect(self._on_item_changed)
@@ -401,6 +406,26 @@ class DataTab(QWidget):
         self._table.blockSignals(False)
         self._table.clearSelection()
         self._sort_and_emit()
+
+    def _check_damage(self):
+        from .stability_dialog import StabilityDialog
+        rows = [r for r, d in enumerate(self._datasets) if d.get('active', True)]
+        if len(rows) < 3:
+            QMessageBox.information(self, 'Beam damage check',
+                                    'Load (or select) at least 3 frames taken at the same energy.')
+            return
+
+        def select(idx):                      # positions in `rows` -> table selection
+            sm, md = self._table.selectionModel(), self._table.model()
+            self._table.clearSelection()
+            self._table.blockSignals(True)
+            for i in idx:
+                sm.select(md.index(rows[i], 0),
+                          sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+            self._table.blockSignals(False)
+            self._on_selection_changed()
+
+        StabilityDialog([self._datasets[r] for r in rows], select, self).exec()
 
     def _selected_rows(self) -> set[int]:
         return {i.row() for i in self._table.selectionModel().selectedRows()}

@@ -145,6 +145,30 @@ tab 7 (transmission: ln(I0/I); fluorescence: If/I0).
 
 ---
 
+## Beam-damage / time-evolution check
+
+Repeated frames at the **same energy** must agree within counting noise; a systematic change with
+exposure (radiation damage, aggregation, bubbles, sample loss, beam drift) would be read as energy
+dependence by the decomposition.  **Data tab → Check beam damage…** (also `prism-cli damage FILES`,
+`prism.api.check_stability`) tests every energy group (within 2 eV) that has at least 3 frames:
+
+* **Order:** acquisition time stamps if every frame has one (HDF5 `entry/frames_1d/timestamp`,
+  text-file header `# timestamp = <epoch s or ISO-8601>`), otherwise the **frame number** (order in
+  the file / natural order of the file names).  The report says which was used.
+* χ² of every frame against the first frames (reduced, with p-values), the intensity ratio in a
+  low/mid/high-q band with a weighted linear trend (slope in σ, total drift %), a Spearman test of χ²
+  vs time, and block-vs-block comparisons.
+* **Model-free correlation** (independent of the error bars): the frame–frame correlation matrix
+  C(t₁,t₂) of the error-normalised deviations from the mean of the other frames, a q–frame map, and
+  the mean neighbour correlation tested against shuffled frame orders (permutation p-value).
+* σ is rescaled so the first frames have χ²_red = 1 (reported; switch off in the dialog or with
+  `--no-rescale`), because reduced-data error bars are often too small.
+* Verdict per energy: *stable*, *evolving* (with the onset frame), *scatter > errors*, or too few
+  frames.  **Select unaffected frames** selects, in the data table, every frame not flagged.
+
+Limits: the frame number is not a dose (equal exposure per frame is assumed without time stamps);
+it needs repeats at one energy (e.g. repeat the first/last energy or interleave a reference energy).
+
 ## Python API and command line (no GUI)
 
 Everything above is scriptable without Qt: `prism.api` (Python) and `prism-cli`

@@ -35,6 +35,24 @@ def _parse_energy_from_filename(path: Path) -> float | None:
     return None
 
 
+_TIME_KEYS = ('timestamp', 'time_stamp', 'acq_time', 'epoch', 'time')
+
+
+def _parse_time_from_header(lines) -> float | None:
+    """'# timestamp = 1733400000.5' or '# time: 2026-12-04T22:53:23Z' in the header."""
+    from .stability import parse_time
+    for line in lines[:40]:
+        if not line.lstrip().startswith('#'):
+            continue
+        m = re.match(r'\s*#\s*(timestamp|time_stamp|acq_time|epoch|time)\s*[=:]\s*(\S+)', line,
+                     re.IGNORECASE)
+        if m:
+            t = parse_time(m.group(2))
+            if t is not None:
+                return t
+    return None
+
+
 def load_txt(path: str | Path, energy: float | None = None) -> dict:
     """
     Load a 3-column (q, I, σI) text file.
@@ -60,7 +78,7 @@ def load_txt(path: str | Path, energy: float | None = None) -> dict:
     # Trim non-positive q or I
     mask = (q > 0) & (I > 0) & (si > 0)
     return dict(q=q[mask], I=I[mask], sigma=si[mask],
-                energy=energy, path=str(path))
+                energy=energy, path=str(path), time=_parse_time_from_header(lines))
 
 
 def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
@@ -117,6 +135,7 @@ def load_frames_1d(path: str | Path, energy: float | None = None,
     ``raw_energy_kev`` (keV) unless ``energy`` is given.  ``frame`` selects one frame.
     """
     import h5py
+    from .stability import parse_time
     path = Path(path)
     out = []
     with h5py.File(path, 'r') as f:
@@ -125,6 +144,9 @@ def load_frames_1d(path: str | Path, energy: float | None = None,
         sg = g['sigma'][()] if 'sigma' in g else np.sqrt(np.abs(I))
         qg = g['q_grids'][()]
         qi = g['q_index'][()] if 'q_index' in g else np.zeros(len(I), int)
+        tkey = next((k for k in ('timestamp', 'timestamps', 'time', 'acq_time', 'epoch')
+                     if k in g and len(g[k]) == len(I)), None)
+        times = [parse_time(v) for v in g[tkey][()]] if tkey else [None] * len(I)
         names = ([n.decode() if isinstance(n, bytes) else str(n) for n in g['source_name'][()]]
                  if 'source_name' in g else [''] * len(I))
         for k in ([frame] if frame is not None else range(len(I))):
@@ -133,7 +155,7 @@ def load_frames_1d(path: str | Path, energy: float | None = None,
             out.append(dict(q=q[m].astype(float), I=I[k][m].astype(float),
                             sigma=sg[k][m].astype(float),
                             energy=float(E[k]) if energy is None else energy,
-                            path=str(path), frame=int(k), label=names[k]))
+                            path=str(path), frame=int(k), label=names[k], time=times[k]))
     return out
 
 
