@@ -285,7 +285,7 @@ def test_console_tab(win, app, tmp_path):
 def test_row_selection_chooses_datasets(win):
     dt = win._data_tab
     n = len(dt._datasets)
-    assert n >= 5 and dt._table.columnCount() == 5
+    assert n >= 5 and dt._table.columnCount() == 7
     assert len(dt.energies()) == n                      # nothing selected -> all used
     dt._table.selectRow(1)
     sm, md = dt._table.selectionModel(), dt._table.model()
@@ -299,3 +299,27 @@ def test_row_selection_chooses_datasets(win):
     dt._table.selectRow(2)
     dt._remove_selected()
     assert len(dt._datasets) == n - 1 and len(dt.energies()) == n - 1
+
+
+def test_cf_thickness_columns_and_set_selected(win):
+    dt = win._data_tab
+    I0 = [d['I'].copy() for d in dt._datasets]
+    assert dt._table.item(0, dt._COL_CF).text() == '1'
+    dt._table.item(0, dt._COL_CF).setText('2')                  # edit one row
+    np.testing.assert_allclose(dt._datasets[0]['I'], I0[0] * 2)
+    dt._table.item(0, dt._COL_THICK).setText('abc')             # invalid: unchanged
+    assert dt._datasets[0]['Thickness'] == 1.0
+    dt._table.selectRow(1)
+    sm, md = dt._table.selectionModel(), dt._table.model()
+    sm.select(md.index(2, 0), sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+    dt._spin_th.setValue(0.5)
+    dt._btn_set_th.click()                                      # selected rows only
+    for r in (1, 2):
+        np.testing.assert_allclose(dt._datasets[r]['I'], I0[r] * 2)
+        assert dt._table.item(r, dt._COL_THICK).text() == '0.5'
+    np.testing.assert_allclose(dt._datasets[3]['I'], I0[3])
+    dt._table.clearSelection()
+    dt._spin_cf.setValue(3.0)
+    dt._btn_set_cf.click()                                      # none selected -> all
+    np.testing.assert_allclose(dt._datasets[3]['I'], I0[3] * 3)
+    np.testing.assert_allclose(dt._datasets[1]['I'], I0[1] * 6)

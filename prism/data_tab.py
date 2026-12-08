@@ -12,7 +12,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 import pyqtgraph as pg
 
-from .core.io import load_file, load_many, interpolate_to_common_q
+from .core.io import load_file, load_many, interpolate_to_common_q, set_calibration
 from .core.crosshair import add_crosshair
 from .core import fluor as _fluor_core
 from .core import kk as _kk
@@ -39,11 +39,13 @@ class DataTab(QWidget):
 
     # Column indices (rows are selected to choose what is analysed)
     _COL_ENERGY = 0
-    _COL_QRANGE = 1
-    _COL_NPTS   = 2
-    _COL_SNR    = 3
-    _COL_FILE   = 4
-    COLS = ['Energy (keV)', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
+    _COL_CF     = 1
+    _COL_THICK  = 2
+    _COL_QRANGE = 3
+    _COL_NPTS   = 4
+    _COL_SNR    = 5
+    _COL_FILE   = 6
+    COLS = ['Energy (keV)', 'CF', 'Thickness', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -113,6 +115,24 @@ class DataTab(QWidget):
             btn_row.addWidget(w)
         btn_row.addStretch()
         lay.addLayout(btn_row)
+
+        cal_row = QHBoxLayout()
+        cal_row.addWidget(QLabel('Set for selected rows (all if none selected):'))
+        self._spin_cf = QDoubleSpinBox(); self._spin_th = QDoubleSpinBox()
+        for sp in (self._spin_cf, self._spin_th):
+            sp.setDecimals(6); sp.setRange(1e-9, 1e12); sp.setValue(1.0)
+            sp.setStepType(QDoubleSpinBox.StepType.AdaptiveDecimalStepType)
+        self._btn_set_cf = QPushButton('Set CF')
+        self._btn_set_th = QPushButton('Set Thickness')
+        self._btn_set_cf.setToolTip('I and σ are multiplied by CF / Thickness.')
+        self._btn_set_th.setToolTip('I and σ are multiplied by CF / Thickness.')
+        self._btn_set_cf.clicked.connect(lambda: self._set_cal_selected(cf=self._spin_cf.value()))
+        self._btn_set_th.clicked.connect(lambda: self._set_cal_selected(th=self._spin_th.value()))
+        for w in (QLabel('CF'), self._spin_cf, self._btn_set_cf,
+                  QLabel('Thickness'), self._spin_th, self._btn_set_th):
+            cal_row.addWidget(w)
+        cal_row.addStretch()
+        lay.addLayout(cal_row)
 
         # ── Resonant element rows (up to 3 elements) ─────────────────────────
         elem_grid = QHBoxLayout()
@@ -187,6 +207,8 @@ class DataTab(QWidget):
         self._table.setHorizontalHeaderLabels(self.COLS)
         hdr = self._table.horizontalHeader()
         hdr.setSectionResizeMode(self._COL_ENERGY, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(self._COL_CF,     QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(self._COL_THICK,  QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_QRANGE, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_NPTS,   QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_SNR,    QHeaderView.ResizeMode.ResizeToContents)
@@ -506,11 +528,50 @@ class DataTab(QWidget):
         self._datasets.clear()
         self._sort_and_emit()
 
+    def _refresh_row(self, k: int):
+        """Redraw curve and σ/I of row k after its intensities changed."""
+        ds = self._datasets[k]
+        m = ds['I'] > 0
+        self._curves[k].setData(ds['q'][m], ds['I'][m])
+        self._table.item(k, self._COL_SNR).setText(
+            f"{float(np.median(ds['sigma'] / np.maximum(ds['I'], 1e-30))):.3f}")
+
+    def _set_cal_selected(self, cf=None, th=None):
+        sel = sorted(self._selected_rows()) or list(range(len(self._datasets)))
+        self._table.blockSignals(True)
+        for k in sel:
+            ds = self._datasets[k]
+            if set_calibration(ds, cf, th):
+                self._table.item(k, self._COL_CF).setText(f"{ds['CF']:g}")
+                self._table.item(k, self._COL_THICK).setText(f"{ds['Thickness']:g}")
+                self._refresh_row(k)
+        self._table.blockSignals(False)
+        if sel:
+            self._emit_active()
+
     def _on_item_changed(self, item: QTableWidgetItem):
         row = item.row()
         if row >= len(self._datasets):
             return
         col = item.column()
+
+        if col in (self._COL_CF, self._COL_THICK):
+            ds = self._datasets[row]
+            try:
+                v = float(item.text())
+            except ValueError:
+                v = float('nan')
+            kw = {'cf': v} if col == self._COL_CF else {'thickness': v}
+            if set_calibration(ds, **kw):
+                item.setBackground(QColor('white'))
+                self._table.blockSignals(True)
+                item.setText(f"{ds['CF' if col == self._COL_CF else 'Thickness']:g}")
+                self._refresh_row(row)
+                self._table.blockSignals(False)
+                self._emit_active()
+            else:
+                item.setBackground(QColor('#ffcccc'))
+            return
 
         if col == self._COL_ENERGY:
             try:
@@ -1171,11 +1232,12 @@ class DataTab(QWidget):
         qrange = f"{ds['q'].min():.4f}–{ds['q'].max():.4f}"
         snr    = float(np.median(ds['sigma'] / np.maximum(ds['I'], 1e-30)))
 
-        for col, val in enumerate([e_str, qrange, str(len(ds['q'])), f'{snr:.3f}',
+        for col, val in enumerate([e_str, f"{ds.get('CF', 1.0):g}", f"{ds.get('Thickness', 1.0):g}",
+                                    qrange, str(len(ds['q'])), f'{snr:.3f}',
                                     Path(ds['path']).name + (f"  [frame {ds['frame']}]" if ds.get('frame') is not None else '')],
                                    start=self._COL_ENERGY):
             it = QTableWidgetItem(val)
-            if col != self._COL_ENERGY:
+            if col not in (self._COL_ENERGY, self._COL_CF, self._COL_THICK):
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(r, col, it)
 
@@ -1219,6 +1281,8 @@ class DataTab(QWidget):
                     'path': str(ds['path']),
                     'energy': ds.get('energy'),
                     'frame': ds.get('frame'),
+                    'CF': ds.get('CF', 1.0),
+                    'Thickness': ds.get('Thickness', 1.0),
                     'active': bool(ds.get('active', True)),
                 }
                 for ds in self._datasets
@@ -1302,6 +1366,7 @@ class DataTab(QWidget):
             try:
                 ds = load_file(p, frame=entry.get('frame'))
                 ds['energy'] = entry.get('energy')
+                set_calibration(ds, entry.get('CF'), entry.get('Thickness'))
                 ds['active'] = bool(entry.get('active', True))
                 self._datasets.append(ds)
             except Exception as e:

@@ -103,6 +103,21 @@ def _find_meta_h5(f, n_frames: int | None = None) -> dict:
     return found
 
 
+def set_calibration(ds: dict, cf: float | None = None, thickness: float | None = None) -> bool:
+    """Change CF / Thickness of an already-scaled dataset (rescales I, sigma and, if present,
+    the fluorescence copies I_raw / I_sub by the ratio new/old).  False if a value is invalid."""
+    cf = ds['CF'] if cf is None else cf
+    th = ds['Thickness'] if thickness is None else thickness
+    if not (np.isfinite(cf) and np.isfinite(th) and cf > 0 and th > 0):
+        return False
+    r = (cf / th) / (ds['CF'] / ds['Thickness'])
+    for k in ('I', 'sigma', 'I_raw', 'I_sub'):
+        if k in ds:
+            ds[k] = ds[k] * r
+    ds['CF'], ds['Thickness'] = float(cf), float(th)
+    return True
+
+
 def apply_calibration(ds: dict, meta: dict | None = None) -> dict:
     """Ensure ds['CF'] and ds['Thickness'] exist (default 1.0) and put the curve on
     absolute scale:  I -> I * CF / Thickness,  sigma -> sigma * CF / Thickness."""

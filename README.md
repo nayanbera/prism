@@ -28,7 +28,9 @@ selected rows enter the analyses. With nothing selected, all rows are used. *Sel
 header (`# CF = 1.2`, `# Thickness = 0.1`) or from HDF5 datasets/attributes of those names
 (a scalar, or one value per frame). If absent, both are set to 1. Before any plotting or
 processing, `I` and `sigma` are multiplied by `CF / Thickness`. Values that are missing,
-zero or non-numeric count as 1.
+zero or non-numeric count as 1. Both are editable columns in the Data table (double-click);
+the *Set CF* / *Set Thickness* boxes under the table set one value for all selected rows (all
+rows if none are selected). They are saved in file lists.
 
 **Data-quality and design tools (Data tab buttons):** *Check beam damage…* (frames at one energy
 statistically equivalent?), *Energy vs time…* (real energy dependence versus time evolution; joint
