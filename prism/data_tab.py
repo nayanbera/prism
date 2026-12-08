@@ -375,7 +375,7 @@ class DataTab(QWidget):
         # ── Signal connections ────────────────────────────────────────────────
         self._btn_add.clicked.connect(self._add_files)
         self._btn_remove.clicked.connect(self._remove_selected)
-        self._btn_clear.clicked.connect(self._clear)
+        self._btn_clear.clicked.connect(self._clear_clicked)
         self._btn_sel_all.clicked.connect(self._table.selectAll)
         self._btn_desel_all.clicked.connect(self._table.clearSelection)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
@@ -426,6 +426,12 @@ class DataTab(QWidget):
                 self, 'Nothing selected',
                 'Click a row in the table to select it (Ctrl/Shift-click for '
                 'several), then press Remove selected.')
+            return
+        n = len(rows)
+        if not self._confirm(
+                'Remove selected data?',
+                f'Remove {n} selected dataset{"s" if n != 1 else ""} from the list?\n'
+                '(The files on disk are not touched.)'):
             return
         self._table.blockSignals(True)
         for r in rows:
@@ -519,6 +525,24 @@ class DataTab(QWidget):
             return
         self._apply_selection()
         self._emit_active()
+
+    def _confirm(self, title: str, text: str) -> bool:
+        """Yes/No question, default No."""
+        return QMessageBox.question(
+            self, title, text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def _clear_clicked(self):
+        """'Clear all' button: ask first (the list-loading code calls _clear directly,
+        after its own question)."""
+        n = len(self._datasets)
+        if n == 0:
+            return
+        if self._confirm('Clear all data?',
+                         f'Remove all {n} loaded dataset{"s" if n != 1 else ""}?\n'
+                         '(The files on disk are not touched.)'):
+            self._clear()
 
     def _clear(self):
         self._table.setRowCount(0)
