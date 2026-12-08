@@ -73,3 +73,13 @@ def test_main_run_still_works_and_single_choice_keeps_filename(tmp_path, monkeyp
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a, **k: (str(out), ''))
     e._save_iq()
     assert [p.name for p in tmp_path.iterdir()] == ['one.txt']
+
+
+def test_mismatched_elements_do_not_raise():
+    """f'/f'' for 1 energy while the loaded matrix has 8 (selection changed): no exception."""
+    t = _loaded_tab()
+    one = np.array([-5.0])
+    t.set_elements([{'fp': one, 'fpp': one, 'Z': 30, 'label': 'Zn'}])   # used to IndexError
+    t._run(); t._run_compare()
+    assert 'Mismatch' in t._lbl_status.text()
+    assert 'different numbers of energies' in t._lbl_cmp.text()

@@ -796,6 +796,11 @@ class DecompositionTab(QWidget):
                 'Running with 1 resonant element — '
                 'compute f\'/f\'\' for all elements in the Data tab first for multi-element decomp')
 
+        if not self._energies_consistent():
+            self._lbl_status.setText(
+                "f'/f'' and the loaded datasets have different numbers of energies — "
+                'reselect the rows in the Data tab (at least 3) and try again')
+            return
         diff_mode = self._chk_diff.isChecked()
         ref_idx   = self._combo_ref.currentIndex()
         method    = self._combo_method.currentText()
@@ -1253,6 +1258,8 @@ class DecompositionTab(QWidget):
             return
         if idx < 0 or idx >= len(self._q):
             return
+        if not self._energies_consistent():
+            return          # f'/f'' and the intensity matrix are momentarily out of step
 
         from .core.decompose import build_A
         from numpy.linalg import lstsq
@@ -1500,6 +1507,16 @@ class DecompositionTab(QWidget):
         """Backward-compat shim — wraps into single-element list."""
         self.set_elements([{'fp': fp, 'fpp': fpp, 'Z': 0, 'label': 'R1'}])
 
+    def _energies_consistent(self) -> bool:
+        """True when every element's f'/f'' has one value per energy of the loaded I(q, E).
+        They can differ for a moment (or longer) when the Data-tab selection changes: the
+        elements follow the selected rows, the intensity matrix only updates with >= 3 curves."""
+        if self._I_matrix is None:
+            return False
+        n = self._I_matrix.shape[0]
+        elems = self._elements or ([{'fp': self._fp}] if self._fp is not None else [])
+        return bool(elems) and all(len(e['fp']) == n for e in elems)
+
     # ── Compare variants ──────────────────────────────────────────────────────
     def _variant_chi2(self, d: dict, q, I, sig, ima: bool):
         """Reduced χ² of the single-element 3-column model, else None."""
@@ -1514,6 +1531,9 @@ class DecompositionTab(QWidget):
     def _run_compare(self):
         if self._I_matrix is None or self._fp is None:
             self._lbl_cmp.setText('Load data and compute f\'/f\'\' first'); return
+        if not self._energies_consistent():
+            self._lbl_cmp.setText("f'/f'' and the loaded datasets have different numbers of "
+                                  'energies — reselect the rows in the Data tab'); return
         if self._chk_diff.isChecked():
             self._lbl_cmp.setText('Comparison is only available in direct mode'); return
         chosen = [n for n, cb in self._chk_variant.items() if cb.isChecked()]
