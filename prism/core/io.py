@@ -35,6 +35,88 @@ def _parse_energy_from_filename(path: Path) -> float | None:
     return None
 
 
+_META_KEYS = ('CF', 'Thickness')
+
+
+def _num(v):
+    """First finite positive number in v (scalar/array/bytes/str), else None."""
+    try:
+        if isinstance(v, bytes):
+            v = v.decode()
+        a = np.atleast_1d(np.asarray(v, dtype=float)).ravel()
+    except (ValueError, TypeError):
+        return None
+    return float(a[0]) if a.size and np.isfinite(a[0]) and a[0] > 0 else None
+
+
+def _parse_meta_from_header(lines) -> dict:
+    """'# CF = 1.2' / '# Thickness: 0.1' in the comment header."""
+    out = {}
+    for line in lines[:60]:
+        if not line.lstrip().startswith('#'):
+            continue
+        m = re.match(r'\s*#\s*(CF|Thickness)\s*[=:]\s*(\S+)', line, re.IGNORECASE)
+        if m:
+            key = 'CF' if m.group(1).lower() == 'cf' else 'Thickness'
+            v = _num(m.group(2))
+            if v is not None:
+                out[key] = v
+    return out
+
+
+def _find_meta_h5(f, n_frames: int | None = None) -> dict:
+    """CF / Thickness from HDF5 datasets or attributes (any group, any case).
+    Returns scalars, or per-frame arrays (length n_frames) when stored that way."""
+    found = {}
+
+    def take(key, v):
+        if key in found:
+            return
+        a = np.atleast_1d(np.asarray(v)).ravel() if not isinstance(v, (bytes, str)) else None
+        if a is not None and n_frames and a.size == n_frames and n_frames > 1:
+            try:
+                arr = a.astype(float)
+            except (ValueError, TypeError):
+                return
+            if np.all(np.isfinite(arr) & (arr > 0)):
+                found[key] = arr
+            return
+        x = _num(v)
+        if x is not None:
+            found[key] = x
+
+    def visit(name, obj):
+        base = name.rsplit('/', 1)[-1].lower()
+        for k in _META_KEYS:
+            if base == k.lower() and hasattr(obj, 'shape'):
+                take(k, obj[()])
+        for ak, av in obj.attrs.items():
+            for k in _META_KEYS:
+                if ak.lower() == k.lower():
+                    take(k, av)
+
+    for ak, av in f.attrs.items():
+        for k in _META_KEYS:
+            if ak.lower() == k.lower():
+                take(k, av)
+    f.visititems(visit)
+    return found
+
+
+def apply_calibration(ds: dict, meta: dict | None = None) -> dict:
+    """Ensure ds['CF'] and ds['Thickness'] exist (default 1.0) and put the curve on
+    absolute scale:  I -> I * CF / Thickness,  sigma -> sigma * CF / Thickness."""
+    meta = meta or {}
+    cf = _num(meta.get('CF')) or 1.0
+    th = _num(meta.get('Thickness')) or 1.0
+    f = cf / th
+    ds['CF'], ds['Thickness'] = cf, th
+    ds['I'] = ds['I'] * f
+    ds['sigma'] = ds['sigma'] * f
+    ds['meta_found'] = [k for k in _META_KEYS if k in meta]
+    return ds
+
+
 _TIME_KEYS = ('timestamp', 'time_stamp', 'acq_time', 'epoch', 'time')
 
 
@@ -77,8 +159,10 @@ def load_txt(path: str | Path, energy: float | None = None) -> dict:
 
     # Trim non-positive q or I
     mask = (q > 0) & (I > 0) & (si > 0)
-    return dict(q=q[mask], I=I[mask], sigma=si[mask],
-                energy=energy, path=str(path), time=_parse_time_from_header(lines))
+    return apply_calibration(
+        dict(q=q[mask], I=I[mask], sigma=si[mask],
+             energy=energy, path=str(path), time=_parse_time_from_header(lines)),
+        _parse_meta_from_header(lines))
 
 
 def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
@@ -116,10 +200,11 @@ def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
                 if key in f:
                     energy = float(f[key][()])
                     break
+        meta = _find_meta_h5(f)
 
     mask = (q > 0) & (I > 0) & (si > 0)
-    return dict(q=q[mask], I=I[mask], sigma=si[mask],
-                energy=energy, path=str(path))
+    return apply_calibration(dict(q=q[mask], I=I[mask], sigma=si[mask],
+                                  energy=energy, path=str(path)), meta)
 
 
 def _is_frames_1d(f) -> bool:
@@ -149,13 +234,16 @@ def load_frames_1d(path: str | Path, energy: float | None = None,
         times = [parse_time(v) for v in g[tkey][()]] if tkey else [None] * len(I)
         names = ([n.decode() if isinstance(n, bytes) else str(n) for n in g['source_name'][()]]
                  if 'source_name' in g else [''] * len(I))
+        meta = _find_meta_h5(f, len(I))
         for k in ([frame] if frame is not None else range(len(I))):
             q = qg[int(qi[k])]
             m = (q > 0) & (I[k] > 0) & (sg[k] > 0) & np.isfinite(I[k]) & np.isfinite(sg[k])
-            out.append(dict(q=q[m].astype(float), I=I[k][m].astype(float),
-                            sigma=sg[k][m].astype(float),
-                            energy=float(E[k]) if energy is None else energy,
-                            path=str(path), frame=int(k), label=names[k], time=times[k]))
+            mk = {kk: (v[k] if isinstance(v, np.ndarray) else v) for kk, v in meta.items()}
+            out.append(apply_calibration(
+                dict(q=q[m].astype(float), I=I[k][m].astype(float),
+                     sigma=sg[k][m].astype(float),
+                     energy=float(E[k]) if energy is None else energy,
+                     path=str(path), frame=int(k), label=names[k], time=times[k]), mk))
     return out
 
 

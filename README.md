@@ -24,6 +24,12 @@ selected rows enter the analyses. With nothing selected, all rows are used. *Sel
 *Clear selection* are next to the table. Files that hold many frames (HDF5
 `entry/frames_1d`, with `I`, `sigma`, `q_grids`, `raw_energy_kev`, optional `timestamp`) load one row per frame.
 
+**Calibration metadata.** On import each curve gets `CF` and `Thickness`: read from the text
+header (`# CF = 1.2`, `# Thickness = 0.1`) or from HDF5 datasets/attributes of those names
+(a scalar, or one value per frame). If absent, both are set to 1. Before any plotting or
+processing, `I` and `sigma` are multiplied by `CF / Thickness`. Values that are missing,
+zero or non-numeric count as 1.
+
 **Data-quality and design tools (Data tab buttons):** *Check beam damage…* (frames at one energy
 statistically equivalent?), *Energy vs time…* (real energy dependence versus time evolution; joint
 drift fit), *Suggest next energy…* (offline experiment design); sections below. A step-by-step protocol for
