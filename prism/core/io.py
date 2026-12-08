@@ -64,8 +64,10 @@ def _num(v):
 def _parse_meta_from_header(lines) -> dict:
     """'# CF = 1.2' / '# Thickness: 0.1' in the comment header."""
     out = {}
-    for line in lines[:60]:
+    for line in lines:
         if not line.lstrip().startswith('#'):
+            if line.strip():
+                break  # first data row: header is over
             continue
         m = re.match(r'\s*#\s*(CF|Thickness)\s*[=:]\s*(\S+)', line, re.IGNORECASE)
         if m:

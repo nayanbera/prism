@@ -18,3 +18,10 @@ def test_fallback_to_prefixed_key_when_no_exact_key():
 
 def test_no_energy():
     assert _parse_energy_from_header(["#CF=1", "1 2 3"]) is None
+
+
+def test_cf_thickness_found_deep_in_long_header():
+    from prism.core.io import _parse_meta_from_header
+    lines = [f"#key{i}={i}" for i in range(100)] + ["#CF=18.7237", "#Thickness=0.15",
+                                                    "0.01 1 0.1"]
+    assert _parse_meta_from_header(lines) == {'CF': 18.7237, 'Thickness': 0.15}
