@@ -25,3 +25,9 @@ def test_cf_thickness_found_deep_in_long_header():
     lines = [f"#key{i}={i}" for i in range(100)] + ["#CF=18.7237", "#Thickness=0.15",
                                                     "0.01 1 0.1"]
     assert _parse_meta_from_header(lines) == {'CF': 18.7237, 'Thickness': 0.15}
+
+
+def test_time_found_deep_in_long_header():
+    from prism.core.io import _parse_time_from_header
+    lines = [f"#key{i}={i}" for i in range(100)] + ["#timestamp=1733400000.5", "0.01 1 0.1"]
+    assert _parse_time_from_header(lines) == 1733400000.5

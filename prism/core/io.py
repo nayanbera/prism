@@ -152,8 +152,10 @@ _TIME_KEYS = ('timestamp', 'time_stamp', 'acq_time', 'epoch', 'time')
 def _parse_time_from_header(lines) -> float | None:
     """'# timestamp = 1733400000.5' or '# time: 2026-12-04T22:53:23Z' in the header."""
     from .stability import parse_time
-    for line in lines[:40]:
+    for line in lines:
         if not line.lstrip().startswith('#'):
+            if line.strip():
+                break  # first data row: header is over
             continue
         m = re.match(r'\s*#\s*(timestamp|time_stamp|acq_time|epoch|time)\s*[=:]\s*(\S+)', line,
                      re.IGNORECASE)
