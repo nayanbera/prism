@@ -17,7 +17,7 @@ Multi-element support (N=1..3):
 
 import numpy as np
 from numpy.linalg import lstsq, inv
-from scipy.optimize import lsq_linear, minimize
+from scipy.optimize import lsq_linear, minimize, least_squares
 
 
 def build_A(fp: np.ndarray, fpp: np.ndarray) -> np.ndarray:
@@ -193,11 +193,133 @@ def _solve(A: np.ndarray, b: np.ndarray, w: np.ndarray, method: str,
 
 def solve_partials(A: np.ndarray, b: np.ndarray, sigma: np.ndarray,
                    method: str = 'WLS', nonneg: bool = True,
-                   enforce_cs: bool = False) -> tuple[np.ndarray, np.ndarray]:
-    """Single-q solve for the 3-column [I_MM, I_RM, I_RR] model (public helper)."""
+                   enforce_cs: bool = False, ima: bool = False
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """Single-q solve for the 3-column [I_MM, I_RM, I_RR] model (public helper).
+    ima=True forces I_RM² = I_MM·I_RR (see decompose_multi)."""
+    if ima:
+        w = 1.0 / np.maximum(sigma, 1e-30)
+        x_u, _ = (_ols_with_errors(A, b) if method == 'OLS' else _wls_with_errors(A, b, w))
+        st = _ima_starts({'MM': x_u[0], 'RM': [x_u[1]], 'RR': [x_u[2]]}, None, 1, [])
+        _, _, parts, errs, _ = _ima_solve(
+            A, b, np.ones_like(w) if method == 'OLS' else w,
+            [(0, 0), (0, 1), (1, 1)], 2, st, ols=(method == 'OLS'))
+        return parts, errs
     lb = [0.0, -np.inf, 0.0] if (nonneg or enforce_cs) else None
     cs = [(0, 1, 2)] if enforce_cs else None
     return _solve(A, b, 1.0 / np.maximum(sigma, 1e-30), method, lb, cs)
+
+
+# ── Isotropic Monodisperse Approximation (IMA) ────────────────────────────────
+#
+# For identical, spherically symmetric, monodisperse particles every partial is
+# a product of real amplitudes, I_ij(q) = F_i(q)·F_j(q), so the Cauchy-Schwarz
+# inequality becomes an equality (the partials have rank 1):
+#       I_RiM² = I_MM·I_RiRi   and   I_RiRj = F_Ri·F_Rj.
+# The fit is therefore done for the amplitudes F_M ≥ 0, F_R1..F_RN (signed)
+# instead of the partials.  This is non-linear but has only N+1 unknowns per q.
+
+def _ima_pairs(names: list) -> list:
+    """(a, b) amplitude indices of every partial; index 0 = M, i = R_i."""
+    out = []
+    for nm in names:
+        body = nm[2:]                       # strip 'I_'
+        if body == 'MM':
+            out.append((0, 0))
+        elif body.endswith('M'):
+            out.append((0, int(body[1:-1])))
+        else:
+            i, j = body[1:].split('R')
+            out.append((int(i), int(j)))
+    return out
+
+
+def _ima_partials(F: np.ndarray, pairs: list) -> np.ndarray:
+    return np.array([F[a] * F[b] for a, b in pairs])
+
+
+def _ima_solve(A: np.ndarray, b: np.ndarray, w: np.ndarray, pairs: list,
+               n_F: int, starts: list, offs: np.ndarray | None = None,
+               ols: bool = False) -> tuple:
+    """Weighted LSQ for  b ≈ A·p(F) + offs·δ,  p_k = F_a·F_b,  F_0 ≥ 0.
+
+    offs : (N_E, n_off) optional linear nuisance columns (per-edge offsets).
+    starts : list of initial (F, δ) pairs; the lowest-cost result is kept.
+    Returns (F, δ, partials, 1σ errors of the partials, cost).
+    """
+    n_off = 0 if offs is None else offs.shape[1]
+    Aw, bw = A * w[:, None], b * w
+    Ow = None if offs is None else offs * w[:, None]
+    pa = np.array([a for a, _ in pairs]); pb = np.array([c for _, c in pairs])
+
+    def dp_dF(F):
+        D = np.zeros((len(pairs), n_F))
+        for k, (a, c) in enumerate(pairs):
+            if a == c:
+                D[k, a] = 2.0 * F[a]
+            else:
+                D[k, a], D[k, c] = F[c], F[a]
+        return D
+
+    def split(y):
+        return y[:n_F], y[n_F:]
+
+    def resid(y):
+        F, d = split(y)
+        r = Aw @ (F[pa] * F[pb]) - bw
+        return r if Ow is None else r + Ow @ d
+
+    def jac(y):
+        F, _ = split(y)
+        J = Aw @ dp_dF(F)
+        return J if Ow is None else np.hstack([J, Ow])
+
+    lo = np.full(n_F + n_off, -np.inf); lo[0] = 0.0
+    best = None
+    for F0, d0 in starts:
+        y0 = np.concatenate([F0, d0 if n_off else []]).astype(float)
+        y0[0] = max(y0[0], 0.0)
+        try:
+            res = least_squares(resid, y0, jac=jac, bounds=(lo, np.inf),
+                                method='trf', x_scale='jac', xtol=1e-12,
+                                ftol=1e-12, gtol=1e-12, max_nfev=200)
+        except Exception:
+            continue
+        if best is None or res.cost < best.cost:
+            best = res
+    if best is None:
+        raise RuntimeError('IMA fit failed')
+    F, d = split(best.x)
+    parts = _ima_partials(F, pairs)
+    J = jac(best.x)
+    dof = max(len(b) - (n_F + n_off), 1)
+    try:
+        cov = np.linalg.pinv(J.T @ J)
+    except np.linalg.LinAlgError:
+        cov = np.full((J.shape[1],) * 2, np.nan)
+    if ols:
+        cov = cov * (2.0 * best.cost / dof)
+    D = dp_dF(F)
+    var = np.einsum('ij,jk,ik->i', D, cov[:n_F, :n_F], D)
+    return F, d, parts, np.sqrt(np.maximum(var, 0.0)), best.cost
+
+
+def _ima_starts(x_u: dict, prev_F, n_elem: int, d0) -> list:
+    """Starting amplitudes from an unconstrained solution plus the previous q's result.
+    x_u: {'MM': I_MM, 'RM': [I_RiM], 'RR': [I_RiRi]} (scalars)."""
+    mm = max(float(x_u['MM']), 1e-12 * (1.0 + abs(float(x_u['MM']))))
+    fm = np.sqrt(mm)
+    rm = np.asarray(x_u['RM'], float); rr = np.maximum(np.asarray(x_u['RR'], float), 0.0)
+    sgn = np.where(rm >= 0, 1.0, -1.0)
+    A_ = np.concatenate([[fm], sgn * np.sqrt(rr)])
+    B_ = np.concatenate([[fm], rm / fm])
+    starts = [(A_, d0), (B_, d0)]
+    for i in range(n_elem):
+        S = A_.copy(); S[1 + i] *= -1.0
+        starts.append((S, d0))
+    if prev_F is not None:
+        starts.insert(0, (np.asarray(prev_F, float), d0))
+    return starts
 
 
 # ── Direct decomposition ──────────────────────────────────────────────────────
@@ -211,9 +333,13 @@ def decompose(
     method: str = 'WLS',
     nonneg: bool = True,
     enforce_cs: bool = False,
+    ima: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """
     Decompose energy-resolved SAXS into partial structure factors.
+
+    ima        : Isotropic Monodisperse Approximation — force I_RM² = I_MM·I_RR
+                 (fit amplitudes F_M ≥ 0, F_R); overrides nonneg / enforce_cs
 
     method     : 'WLS' (default) or 'OLS'
     nonneg     : constrain I_MM ≥ 0 and I_RR ≥ 0 (physical: |F|² terms)
@@ -231,6 +357,9 @@ def decompose(
     errs  = np.zeros((3, NQ))
     for j in range(NQ):
         sig = np.maximum(sigma_matrix[:, j], 1e-30)
+        if ima:
+            parts[:, j], errs[:, j] = solve_partials(A, I_matrix[:, j], sig, method, ima=True)
+            continue
         sol, e = _solve(A, I_matrix[:, j], 1.0 / sig, method, lb, cs)
         parts[:, j] = sol
         errs[:, j]  = e
@@ -421,6 +550,42 @@ def _multi_constraints(names: list, n_elem: int, nonneg: bool,
     return lb, cs
 
 
+def _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_groups,
+                  N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx) -> None:
+    """IMA fit for the per-edge extended matrix.  parts[:, q] already holds the
+    unconstrained solution (used for starting values)."""
+    A_phys = A_ext[:, N_groups:]
+    # A_phys columns are RiM, RiRi, RiRj in the same order as `names` after I_MM
+    A = np.column_stack([np.ones(A_phys.shape[0]), A_phys])
+    pairs = _ima_pairs(names)
+    # offsets of every group except the first (gauge: δ_first = 0)
+    offs = np.column_stack([(edge_groups == g).astype(float) for g in unique_groups[1:]])
+    ols = method == 'OLS'
+    rm = [RM_idx[i] for i in range(N_elem)]; rr = [RR_idx[i] for i in range(N_elem)]
+    prev, prev_d = None, None
+    for qi in range(I_use.shape[1]):
+        sig = np.maximum(sig_use[:, qi], 1e-30)
+        w = 1.0 / sig
+        d0 = np.zeros(offs.shape[1]) if prev_d is None else prev_d
+        if prev_d is None:
+            c0 = C_local[:, qi]
+            base = c0[int(unique_groups[0])] if 0 <= int(unique_groups[0]) < N_elem else 0.0
+            d0 = np.array([(c0[int(g)] - base) if 0 <= int(g) < N_elem and np.isfinite(c0[int(g)])
+                           and np.isfinite(base) else 0.0 for g in unique_groups[1:]])
+        st = _ima_starts({'MM': parts[MM_idx, qi], 'RM': parts[rm, qi], 'RR': parts[rr, qi]},
+                         prev, N_elem, d0)
+        F, d, p, e, _ = _ima_solve(A, I_use[:, qi], np.ones_like(w) if ols else w,
+                                   pairs, N_elem + 1, st, offs=offs, ols=ols)
+        parts[:, qi], errs[:, qi], prev, prev_d = p, e, F, d
+        c = np.full(N_elem, np.nan)
+        level = F[0] ** 2
+        for k, g in enumerate(unique_groups):
+            gi = int(g)
+            if 0 <= gi < N_elem:
+                c[gi] = level + (0.0 if k == 0 else d[k - 1])
+        C_local[:, qi] = c
+
+
 def decompose_multi_per_edge(
     q: np.ndarray,
     I_matrix: np.ndarray,
@@ -432,6 +597,7 @@ def decompose_multi_per_edge(
     method: str = 'WLS',
     nonneg: bool = True,
     enforce_cs: bool = False,
+    ima: bool = False,
 ) -> dict:
     """Global WLS with per-edge offset columns for N-element ASAXS.
 
@@ -458,6 +624,10 @@ def decompose_multi_per_edge(
 
     nonneg: I_RiRi ≥ 0 inside the solve; I_MM (derived afterwards) is clipped
             at 0.
+    ima: Isotropic Monodisperse Approximation (see decompose_multi).  The amplitudes
+            F_M ≥ 0, F_Ri are fitted jointly with additive offsets δ_g of the edge
+            groups other than the first (δ = 0 there, so I_MM = F_M² is the level of
+            the first group).  C_local[g] = F_M² + δ_g.  Overrides nonneg / enforce_cs.
     enforce_cs: because I_MM is not a column of the extended fit, I_RiM² ≤
             I_MM·I_RiRi is applied afterwards by raising I_RiRi to
             I_RiM²/I_MM where violated (not a joint constrained fit); where
@@ -494,6 +664,13 @@ def decompose_multi_per_edge(
         # Single group: fall back to standard 3-param fit (no cross-term for 1 element)
         fp0, fpp0 = elements[0]
         A = build_A(fp0, fpp0)
+        if ima:
+            p3 = np.zeros((3, NQ)); e3 = np.zeros((3, NQ))
+            _ima_direct(A, I_use, sig_use, ['I_MM', 'I_R1M', 'I_R1R1'], 1, method, p3, e3)
+            for src, idx in enumerate((MM_idx, RM_idx[0], RR_idx[0])):
+                parts[idx], errs[idx] = p3[src], e3[src]
+            return {'names': names, 'partials': parts, 'errors': errs,
+                    'C_local': parts[[MM_idx], :]}
         lb1 = [0.0, -np.inf, 0.0] if (nonneg or enforce_cs) else None
         cs1 = [(0, 1, 2)] if enforce_cs else None
         for j in range(NQ):
@@ -562,6 +739,11 @@ def decompose_multi_per_edge(
         parts[MM_idx, qi] = float(np.sum(w2 * residual) / total_w2)
         errs[MM_idx, qi]  = float(1.0 / np.sqrt(total_w2))
 
+    if ima:
+        _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_groups,
+                      N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx)
+        return {'names': names, 'partials': parts, 'errors': errs, 'C_local': C_local}
+
     if nonneg or enforce_cs:
         np.maximum(parts[MM_idx], 0.0, out=parts[MM_idx])
     if enforce_cs:
@@ -577,6 +759,24 @@ def decompose_multi_per_edge(
     return {'names': names, 'partials': parts, 'errors': errs, 'C_local': C_local}
 
 
+def _ima_direct(A, I_use, sig_use, names, n_elem, method, parts, errs) -> None:
+    """IMA fit at every q for a plain (no offset columns) design matrix; fills parts/errs."""
+    pairs = _ima_pairs(names)
+    mm, rm, rr = (names.index('I_MM'),
+                  [names.index(f'I_R{i+1}M') for i in range(n_elem)],
+                  [names.index(f'I_R{i+1}R{i+1}') for i in range(n_elem)])
+    ols = method == 'OLS'
+    prev = None
+    for j in range(I_use.shape[1]):
+        sig = np.maximum(sig_use[:, j], 1e-30)
+        w = 1.0 / sig
+        x_u, _ = _ols_with_errors(A, I_use[:, j]) if ols else _wls_with_errors(A, I_use[:, j], w)
+        st = _ima_starts({'MM': x_u[mm], 'RM': x_u[rm], 'RR': x_u[rr]}, prev, n_elem, [])
+        F, _, p, e, _ = _ima_solve(A, I_use[:, j], np.ones_like(w) if ols else w,
+                                   pairs, n_elem + 1, st, ols=ols)
+        parts[:, j], errs[:, j], prev = p, e, F
+
+
 def decompose_multi(
     q: np.ndarray,
     I_matrix: np.ndarray,
@@ -588,6 +788,7 @@ def decompose_multi(
     method: str = 'WLS',
     nonneg: bool = True,
     enforce_cs: bool = False,
+    ima: bool = False,
 ) -> dict:
     """Multi-element direct decomposition.
     elements: list of (fp, fpp) pairs.
@@ -598,6 +799,9 @@ def decompose_multi(
     method: 'WLS' (default) or 'OLS'
     nonneg: constrain I_MM ≥ 0 and every I_RiRi ≥ 0 (cross-terms stay signed)
     enforce_cs: also constrain I_RiM² ≤ I_MM·I_RiRi for every element
+    ima: Isotropic Monodisperse Approximation — every partial is a product of real
+         amplitudes, I_ij = F_i·F_j (F_M ≥ 0), so I_RiM² = I_MM·I_RiRi holds as an
+         equality (and I_RiRj = F_Ri·F_Rj).  Overrides nonneg / enforce_cs.
     Returns dict with keys:
       'names'    : list of partial names (length n_cols)
       'partials' : ndarray (n_cols, NQ) — best-fit values
@@ -618,6 +822,9 @@ def decompose_multi(
         sig_use = sigma_matrix / scale[:, None]
 
     lb, cs = _multi_constraints(names, len(elements), nonneg, enforce_cs)
+    if ima:
+        _ima_direct(A, I_use, sig_use, names, len(elements), method, parts, errs)
+        return {'names': names, 'partials': parts, 'errors': errs}
     for j in range(NQ):
         sig = np.maximum(sig_use[:, j], 1e-30)
         sol, e = _solve(A, I_use[:, j], 1.0 / sig, method, lb, cs)

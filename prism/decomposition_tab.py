@@ -138,6 +138,18 @@ class DecompositionTab(QWidget):
             'after the fit by raising I_RiRi.  Re-run decomposition to apply.')
         top.addWidget(self._chk_cs_enforce)
 
+        self._chk_ima = QCheckBox('IMA')
+        self._chk_ima.setToolTip(
+            'Isotropic Monodisperse Approximation: assume identical, spherically\n'
+            'symmetric, monodisperse particles, so every partial is a product of\n'
+            'real amplitudes, I_ij = F_i·F_j.  The Cauchy-Schwarz relation then\n'
+            'holds as an EQUALITY, I_RM² = I_MM·I_RR (and I_RiRj = F_Ri·F_Rj).\n'
+            'Fits F_M ≥ 0 and the signed F_R per q (non-linear) instead of the\n'
+            'partials; overrides the ≥ 0 and Enforce C-S options.  Direct mode\n'
+            'only.  Not valid for polydisperse or anisotropic samples.\n'
+            'Re-run decomposition to apply.')
+        top.addWidget(self._chk_ima)
+
         self._btn_lp = QPushButton('I_RR bounds (LP)')
         self._btn_lp.setToolTip(
             'Compute the upper and lower bounds on I_RR at each q by solving\n'
@@ -709,6 +721,7 @@ class DecompositionTab(QWidget):
         method    = self._combo_method.currentText()
         nonneg    = self._chk_nonneg.isChecked()
         enforce_cs = self._chk_cs_enforce.isChecked() and not diff_mode
+        ima       = self._chk_ima.isChecked() and not diff_mode
 
         # Apply q range mask
         qmask = ((self._q >= self._spin_qmin.value()) &
@@ -778,12 +791,12 @@ class DecompositionTab(QWidget):
                                                   include_cross=(n_elems > 1),
                                                   method=method,
                                                   nonneg=nonneg,
-                                                  enforce_cs=enforce_cs)
+                                                  enforce_cs=enforce_cs, ima=ima)
                 else:
                     mr = decompose_multi(q, I, sig, elems,
                                          beta=beta_opt, edge_groups=edge_groups,
                                          method=method, nonneg=nonneg,
-                                         enforce_cs=enforce_cs)
+                                         enforce_cs=enforce_cs, ima=ima)
                 # Extract element-0 partials for backward compat
                 names = mr['names']
                 parts = mr['partials']
@@ -830,6 +843,8 @@ class DecompositionTab(QWidget):
         kappa_str = f'κ = {condition_number(self._fp, self._fpp):.1f}'
         if diff_mode:
             cs_str = ''
+        elif ima:
+            cs_str = '  |  IMA: I_RM² = I_MM·I_RR forced'
         elif n_viol == 0:
             cs_str = '  |  C-S: OK'
         elif self._chk_cs_enforce.isChecked():
@@ -1257,7 +1272,8 @@ class DecompositionTab(QWidget):
             sol, _e = solve_partials(
                 A_loc, I_marginal, 1.0 / w, 'WLS',
                 nonneg=self._chk_nonneg.isChecked(),
-                enforce_cs=self._chk_cs_enforce.isChecked())
+                enforce_cs=self._chk_cs_enforce.isChecked(),
+                ima=self._chk_ima.isChecked())
             I_MM_j, I_RM_j, I_RR_j = sol
             try:
                 loc_err = np.sqrt(np.maximum(np.diag(np.linalg.inv(Aw.T @ Aw)), 0))

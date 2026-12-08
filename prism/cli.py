@@ -28,7 +28,7 @@ Commands (all print a JSON summary on stdout, so they chain in shell scripts / p
                                            decomposition (--initial N: starting energies, no data)
   decompose  FILES... --element "Au L3" [--element ...] [--kk FILE.dat:Au:L3:transmission | --kk-db NAME]
              [--subtract plateau --fluor-q 0.1,0.145] [--qrange a,b] [--n-points N]
-             [--method WLS|OLS] [--no-nonneg] [--cs] --out result.npz
+             [--method WLS|OLS] [--no-nonneg] [--cs] [--ima] --out result.npz
                                            partial intensities per q
   ift        result.npz --dmax 100 [--nr 200] --out ift.npz
                                            p(r) of the partials
@@ -213,7 +213,7 @@ def cmd_decompose(a):
         ds, info = api.subtract_fluorescence(ds, els, method=a.subtract, q_range=_floats(a.fluor_q),
                                              xrf=_load_xrf(a), element_index=a.element_index)
     res = api.decompose(ds, els, q_range=_floats(a.qrange) if a.qrange else None, n_points=a.n_points,
-                        method=a.method, nonneg=not a.no_nonneg, enforce_cs=a.cs)
+                        method=a.method, nonneg=not a.no_nonneg, enforce_cs=a.cs, ima=a.ima)
     if info:
         res['fluorescence'] = {k: v for k, v in info.items() if k not in ('plateau', 'shape')}
     api.save_result(a.out, res)
@@ -296,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--qrange'); s.add_argument('--n-points', type=int)
     s.add_argument('--method', default='WLS', choices=['WLS', 'OLS'])
     s.add_argument('--no-nonneg', action='store_true'); s.add_argument('--cs', action='store_true')
+    s.add_argument('--ima', action='store_true', help='Isotropic Monodisperse Approximation: force I_RM^2 = I_MM*I_RR')
     s.add_argument('--out', required=True); common_fluor(s); s.set_defaults(f=cmd_decompose)
 
     s = sub.add_parser('ift'); s.add_argument('result')

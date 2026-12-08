@@ -163,3 +163,12 @@ def test_frames_1d_h5(tmp_path):
     assert ds[2]['energy'] == pytest.approx(12.0) and len(ds[1]['q']) == 49
     assert load_file(p, frame=1)['frame'] == 1
     assert px.load_datasets([p])[0]['energy'] == pytest.approx(11.8)
+
+
+def test_decompose_ima_on_real_dataset():
+    ds = px.load_datasets(FILES)
+    res = px.decompose(ds, ['Au L3'], q_range=(0.003, 0.145), n_points=60, ima=True)
+    P = dict(zip(res['names'], res['partials']))
+    assert res['settings']['ima'] is True
+    assert np.allclose(P['I_R1M'] ** 2, P['I_MM'] * P['I_R1R1'], rtol=1e-8, atol=1e-14)
+    assert np.all(np.isfinite(res['errors']))

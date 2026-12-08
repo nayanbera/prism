@@ -379,11 +379,13 @@ def suggest_summary(r: dict) -> dict:
 # ── decomposition and IFT ─────────────────────────────────────────────────────
 
 def decompose(datasets, elements, *, q_range=None, n_points=None, method: str = 'WLS',
-              nonneg: bool = True, enforce_cs: bool = False, beta=None) -> dict:
+              nonneg: bool = True, enforce_cs: bool = False, ima: bool = False, beta=None) -> dict:
     """Partial intensities I_MM, I_RiM, I_RiRi (and I_RiRj for several elements) per q.
 
     Same numerics as tab 3.  One element -> direct per-q fit; several -> global fit with
     per-edge offsets and cross terms (``beta``: optional cross-edge normalisation, element 0 = 1).
+    ima=True: Isotropic Monodisperse Approximation, partials forced to I_ij = F_i·F_j so that
+    I_RiM² = I_MM·I_RiRi holds exactly (overrides nonneg / enforce_cs).
     Returns dict with q, energies_keV, names, partials[n, NQ], errors[n, NQ], fp/fpp[n_elem, NE],
     condition, intensity/sigma[NE, NQ], chi2_red_q (single element only) and element metadata.
     """
@@ -403,10 +405,10 @@ def decompose(datasets, elements, *, q_range=None, n_points=None, method: str = 
         groups = _dec.compute_edge_groups_by_energy(
             [{'Z': s['Z'], 'shell': s['shell']} for s in specs], E)
         mr = _dec.decompose_multi_per_edge(q, I, sig, fpfpp, groups, beta=beta_arr, include_cross=True,
-                                           method=method, nonneg=nonneg, enforce_cs=enforce_cs)
+                                           method=method, nonneg=nonneg, enforce_cs=enforce_cs, ima=ima)
         chi2 = None
     else:
-        mr = _dec.decompose_multi(q, I, sig, fpfpp, method=method, nonneg=nonneg, enforce_cs=enforce_cs)
+        mr = _dec.decompose_multi(q, I, sig, fpfpp, method=method, nonneg=nonneg, enforce_cs=enforce_cs, ima=ima)
         model = _dec.build_A_multi(fpfpp) @ mr['partials']
         chi2 = np.sum(((I - model) / np.maximum(sig, 1e-30)) ** 2, axis=0) / max(len(E) - 3, 1)
     return dict(
@@ -416,7 +418,7 @@ def decompose(datasets, elements, *, q_range=None, n_points=None, method: str = 
         intensity=I, sigma=sig, chi2_red_q=chi2,
         elements=[dict(symbol=s['symbol'], Z=s['Z'], shell=s['shell'], edge_keV=s['edge_keV'],
                        fpfpp='kk' if s['kk'] is not None else 'tabulated') for s in specs],
-        settings=dict(method=method, nonneg=nonneg, enforce_cs=enforce_cs, q_range=[float(q[0]), float(q[-1])],
+        settings=dict(method=method, nonneg=nonneg, enforce_cs=enforce_cs, ima=ima, q_range=[float(q[0]), float(q[-1])],
                       n_points=int(len(q)), beta=None if beta_arr is None else beta_arr.tolist()))
 
 
