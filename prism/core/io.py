@@ -13,11 +13,23 @@ from pathlib import Path
 
 
 def _parse_energy_from_header(lines: list[str]) -> float | None:
-    """Scan comment lines for patterns like '#Energy=10.9' or '# E = 11.5 keV'."""
+    """Scan comment lines for patterns like '#Energy=10.9' or '# E = 11.5 keV'.
+
+    A line whose key is exactly 'Energy' (or 'E') wins over keys that merely
+    contain the word, such as '#Det_Energy=10000.0' or '#Det_Th1_Energy=6000'.
+    """
+    comments = []
     for line in lines:
         if not line.startswith('#'):
             break
-        m = re.search(r'[Ee]nergy\s*=\s*([0-9.]+)', line)
+        comments.append(line)
+    for line in comments:
+        m = re.match(r'#\s*(?:Energy|E)\s*(?:\(\s*keV\s*\))?\s*[=:]\s*([0-9.]+)',
+                     line, re.IGNORECASE)
+        if m:
+            return float(m.group(1))
+    for line in comments:
+        m = re.search(r'(?<![A-Za-z0-9])[Ee]nergy\s*=\s*([0-9.]+)', line)
         if m:
             return float(m.group(1))
     return None
