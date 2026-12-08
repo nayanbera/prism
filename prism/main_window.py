@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self._fp_tab.done.connect(lambda: self._tabs.setCurrentWidget(self._data_tab))
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
+        self._decomp_tab.variants_done.connect(self._export_tab.set_variants)
         self._ift_tab.ift_done.connect(self._on_ift_done)
 
     # ── Slots ─────────────────────────────────────────────────────────────────

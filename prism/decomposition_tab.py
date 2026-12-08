@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QPushButton,
     QLabel, QCheckBox, QSplitter, QComboBox, QTabWidget, QFileDialog,
-    QSizePolicy,
+    QSizePolicy, QGridLayout, QDoubleSpinBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 import pyqtgraph as pg
@@ -24,6 +24,24 @@ from .core.decompose import (
     decompose_multi, decompose_multi_per_edge, build_A_multi, condition_number_multi,
     compute_edge_groups, compute_edge_groups_by_energy, estimate_normalization_lowq,
 )
+
+# Variants shown side by side in the "Compare variants" tab (and offered by the export tab)
+VARIANTS = ['C-S inequality', 'C-S equality (IMA)', 'IMA outside minima',
+            'Relaxed IMA ρ(q)', 'Unconstrained']
+_VARIANT_COLORS = {'C-S inequality': '#2196F3', 'C-S equality (IMA)': '#E91E63',
+                   'IMA outside minima': '#4CAF50', 'Relaxed IMA ρ(q)': '#FF9800',
+                   'Unconstrained': '#9e9e9e'}
+_VARIANT_WIDTH = {'C-S inequality': 1.5, 'C-S equality (IMA)': 4.5, 'IMA outside minima': 3.0,
+                  'Relaxed IMA ρ(q)': 1.5, 'Unconstrained': 1.0}
+_VARIANT_TIPS = {
+    'C-S inequality': 'Non-negative fit constrained to I_RM² ≤ I_MM·I_RR.',
+    'C-S equality (IMA)': 'Isotropic Monodisperse Approximation: I_RM² = I_MM·I_RR at every q.',
+    'IMA outside minima': 'IMA (equality) away from form-factor minima; C-S inequality fit\n'
+                          'inside the minima, where the equality is not expected to hold.',
+    'Relaxed IMA ρ(q)': 'I_RM² = ρ(q)·I_MM·I_RR with a smooth ρ(q) ≤ 1 estimated from the\n'
+                        'unconstrained fit (running median in log q), then used in the fit.',
+    'Unconstrained': 'Plain (weighted) least squares, no constraint — the reference.',
+}
 
 _COLORS = {'I_MM': '#2196F3', 'I_RM': '#4CAF50', 'I_RR': '#F44336'}
 
@@ -38,6 +56,7 @@ class DecompositionTab(QWidget):
         np.ndarray,   # σ_RM
         np.ndarray,   # σ_RR
     )
+    variants_done = pyqtSignal(object)   # {variant name: result dict} for the export tab
     reference_loaded = pyqtSignal(
         np.ndarray,   # q
         np.ndarray,   # I_MM
@@ -55,6 +74,7 @@ class DecompositionTab(QWidget):
         self._elements: list[dict]        = []     # multi-element list
         self._energies: list[float]       = []
         self._result: dict | None         = None
+        self._variants: dict              = {}
         # Stuhrmann multi-element panel state
         self._stuhr_panels:         list  = []
         self._stuhr_vb_resid:       list  = []
@@ -313,6 +333,66 @@ class DecompositionTab(QWidget):
         iq_split.addWidget(self._pw_cs)
         iq_split.setSizes([340, 130])
         inner.addTab(iq_split, 'Partial I(q)')
+
+        # ── Compare variants: all constraint options side by side ─────────────
+        cw = QWidget()
+        clay = QVBoxLayout(cw)
+        crow = QHBoxLayout()
+        self._btn_compare = QPushButton('Compute / update comparison')
+        self._btn_compare.setToolTip(
+            'Run the decomposition once for every ticked variant (same method,\n'
+            'q range, normalisation and elements as the main run) and overlay the\n'
+            'results.  The ticked variants are also offered in the Export tab.')
+        self._btn_compare.clicked.connect(self._run_compare)
+        crow.addWidget(self._btn_compare)
+        self._chk_variant = {}
+        for name in VARIANTS:
+            cb = QCheckBox(name)
+            cb.setChecked(name != 'Unconstrained')
+            cb.setToolTip(_VARIANT_TIPS[name])
+            cb.setStyleSheet(f'color: {_VARIANT_COLORS[name]}; font-weight: bold;')
+            cb.toggled.connect(self._update_compare_plots)
+            crow.addWidget(cb)
+            self._chk_variant[name] = cb
+        self._spin_min_frac = QDoubleSpinBox()
+        self._spin_min_frac.setRange(0.01, 0.9); self._spin_min_frac.setSingleStep(0.05)
+        self._spin_min_frac.setValue(0.30)
+        self._spin_min_frac.setToolTip(
+            'A q is "in a minimum" when the I_MM or I_RR curve is below this fraction of the\n'
+            'highest values on both sides within the window.  Used by "IMA outside minima".')
+        self._spin_win = QDoubleSpinBox()
+        self._spin_win.setRange(0.03, 1.0); self._spin_win.setSingleStep(0.05)
+        self._spin_win.setValue(0.20); self._spin_win.setDecimals(2)
+        self._spin_win.setToolTip(
+            'Window half-width in decades of q: neighbourhood for minimum detection and the\n'
+            'running median that smooths ρ(q).')
+        crow.addWidget(QLabel('min. fraction')); crow.addWidget(self._spin_min_frac)
+        crow.addWidget(QLabel('window (dex)')); crow.addWidget(self._spin_win)
+        self._chk_cmp_logi = QCheckBox('Log I'); self._chk_cmp_logi.setChecked(True)
+        self._chk_cmp_logq = QCheckBox('Log q'); self._chk_cmp_logq.setChecked(True)
+        for cb in (self._chk_cmp_logi, self._chk_cmp_logq):
+            cb.toggled.connect(self._update_compare_plots)
+            crow.addWidget(cb)
+        crow.addStretch()
+        clay.addLayout(crow)
+        self._lbl_cmp = QLabel('Tick the variants and press "Compute / update comparison"')
+        clay.addWidget(self._lbl_cmp)
+
+        grid = QGridLayout()
+        self._cmp_plots = {}
+        for k, (key, title) in enumerate([
+                ('I_MM', 'I_MM'), ('I_RM', 'I_RM  (dashed = negative)'),
+                ('I_RR', 'I_RR'), ('CS', 'Cauchy-Schwarz  I_RM² / (I_MM·I_RR)')]):
+            pw = pg.PlotWidget(title=title)
+            pw.setLabel('bottom', 'q (Å⁻¹)')
+            pw.addLegend(offset=(5, 5))
+            self._cmp_plots[key] = pw
+            grid.addWidget(pw, k // 2, k % 2)
+        self._cmp_plots['CS'].addItem(pg.InfiniteLine(
+            pos=1.0, angle=0, pen=pg.mkPen('#ef5350', width=1.2,
+                                           style=pg.QtCore.Qt.PenStyle.DashLine)))
+        clay.addLayout(grid, 1)
+        inner.addTab(cw, 'Compare variants')
 
 
         # Stuhrmann tab — embedded waterfall (left) + Stuhrmann (right) + q slider
@@ -746,68 +826,13 @@ class DecompositionTab(QWidget):
                 multi_result = None
                 beta_opt     = None
                 edge_groups  = None
-            else:
-                # Always use decompose_multi for consistency
-                elems = [(e['fp'], e['fpp']) for e in self._elements] \
-                        if self._elements else [(self._fp, self._fpp)]
-
-                # Build edge groups for N>1 (per-edge decomp + beta normalization)
                 edge_groups_all = None
-                if n_elems > 1:
-                    energies_keV = np.array(self._energies) if self._energies else None
-                    if (energies_keV is not None
-                            and len(energies_keV) == len(elems[0][0])):
-                        elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')}
-                                     for e in self._elements]
-                        edge_groups_all = compute_edge_groups_by_energy(
-                            elem_meta, energies_keV)
-                    else:
-                        edge_groups_all = compute_edge_groups(elems)
-
-                # Optional cross-edge normalization (manual β from spin boxes)
-                beta_opt    = None
-                edge_groups = None   # stored in result; only set when beta active
-                if n_elems > 1 and self._chk_norm_opt.isChecked():
-                    beta_vals = [1.0]
-                    if n_elems >= 2:
-                        beta_vals.append(self._beta_spin_2.value())
-                    if n_elems >= 3:
-                        beta_vals.append(self._beta_spin_3.value())
-                    while len(beta_vals) < n_elems:
-                        beta_vals.append(1.0)
-                    beta_opt = np.array(beta_vals[:n_elems])
-                    if np.allclose(beta_opt, 1.0, atol=1e-6):
-                        beta_opt = None
-                    else:
-                        edge_groups = edge_groups_all  # activate display scaling
-
-                # Global WLS with per-edge offsets + cross-terms for N>1.
-                # Per-edge offsets handle cross-edge absolute scale mismatch;
-                # include_cross=True eliminates the systematic bias in I_RiRi
-                # caused by unmodelled cross-terms bleeding into diagonal partials.
-                if n_elems > 1 and edge_groups_all is not None:
-                    mr = decompose_multi_per_edge(q, I, sig, elems,
-                                                  edge_groups_all, beta=beta_opt,
-                                                  include_cross=(n_elems > 1),
-                                                  method=method,
-                                                  nonneg=nonneg,
-                                                  enforce_cs=enforce_cs, ima=ima)
-                else:
-                    mr = decompose_multi(q, I, sig, elems,
-                                         beta=beta_opt, edge_groups=edge_groups,
-                                         method=method, nonneg=nonneg,
-                                         enforce_cs=enforce_cs, ima=ima)
-                # Extract element-0 partials for backward compat
-                names = mr['names']
-                parts = mr['partials']
-                errs  = mr['errors']
-                I_MM = parts[names.index('I_MM')]
-                I_RM = parts[names.index('I_R1M')]
-                I_RR = parts[names.index('I_R1R1')]
-                s_MM = errs[names.index('I_MM')]
-                s_RM = errs[names.index('I_R1M')]
-                s_RR = errs[names.index('I_R1R1')]
-                multi_result = mr
+            else:
+                d = self._direct_partials(q, I, sig, n_elems, method, nonneg, enforce_cs, ima)
+                I_MM, I_RM, I_RR = d['I_MM'], d['I_RM'], d['I_RR']
+                s_MM, s_RM, s_RR = d['s_MM'], d['s_RM'], d['s_RR']
+                multi_result, beta_opt = d['multi'], d['beta']
+                edge_groups, edge_groups_all = d['edge_groups'], d['edge_groups_all']
         except Exception as e:
             self._lbl_status.setText(f'Error: {e}')
             return
@@ -859,6 +884,75 @@ class DecompositionTab(QWidget):
         self._lbl_status.setText(
             f'Done [{mode}, {n_elems} elem] — {self._I_matrix.shape[0]} energies, '
             f'{len(q)} q-points  |  {kappa_str}{cs_str}{beta_str}')
+
+    def _direct_partials(self, q, I, sig, n_elems, method, nonneg, enforce_cs, ima,
+                         rho=None) -> dict:
+        """Direct-mode decomposition with the given constraint flags (element-0 partials
+        plus the full multi-element result)."""
+        # Always use decompose_multi for consistency
+        elems = [(e['fp'], e['fpp']) for e in self._elements] \
+                if self._elements else [(self._fp, self._fpp)]
+
+        # Build edge groups for N>1 (per-edge decomp + beta normalization)
+        edge_groups_all = None
+        if n_elems > 1:
+            energies_keV = np.array(self._energies) if self._energies else None
+            if (energies_keV is not None
+                    and len(energies_keV) == len(elems[0][0])):
+                elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')}
+                             for e in self._elements]
+                edge_groups_all = compute_edge_groups_by_energy(
+                    elem_meta, energies_keV)
+            else:
+                edge_groups_all = compute_edge_groups(elems)
+
+        # Optional cross-edge normalization (manual β from spin boxes)
+        beta_opt    = None
+        edge_groups = None   # stored in result; only set when beta active
+        if n_elems > 1 and self._chk_norm_opt.isChecked():
+            beta_vals = [1.0]
+            if n_elems >= 2:
+                beta_vals.append(self._beta_spin_2.value())
+            if n_elems >= 3:
+                beta_vals.append(self._beta_spin_3.value())
+            while len(beta_vals) < n_elems:
+                beta_vals.append(1.0)
+            beta_opt = np.array(beta_vals[:n_elems])
+            if np.allclose(beta_opt, 1.0, atol=1e-6):
+                beta_opt = None
+            else:
+                edge_groups = edge_groups_all  # activate display scaling
+
+        # Global WLS with per-edge offsets + cross-terms for N>1.
+        # Per-edge offsets handle cross-edge absolute scale mismatch;
+        # include_cross=True eliminates the systematic bias in I_RiRi
+        # caused by unmodelled cross-terms bleeding into diagonal partials.
+        if n_elems > 1 and edge_groups_all is not None:
+            mr = decompose_multi_per_edge(q, I, sig, elems,
+                                          edge_groups_all, beta=beta_opt,
+                                          include_cross=(n_elems > 1),
+                                          method=method,
+                                          nonneg=nonneg,
+                                          enforce_cs=enforce_cs, ima=ima, rho=rho)
+        else:
+            mr = decompose_multi(q, I, sig, elems,
+                                 beta=beta_opt, edge_groups=edge_groups,
+                                 method=method, nonneg=nonneg,
+                                 enforce_cs=enforce_cs, ima=ima, rho=rho)
+        # Extract element-0 partials for backward compat
+        names = mr['names']
+        parts = mr['partials']
+        errs  = mr['errors']
+        I_MM = parts[names.index('I_MM')]
+        I_RM = parts[names.index('I_R1M')]
+        I_RR = parts[names.index('I_R1R1')]
+        s_MM = errs[names.index('I_MM')]
+        s_RM = errs[names.index('I_R1M')]
+        s_RR = errs[names.index('I_R1R1')]
+        multi_result = mr
+        return dict(I_MM=I_MM, I_RM=I_RM, I_RR=I_RR, s_MM=s_MM, s_RM=s_RM, s_RR=s_RR,
+                    multi=multi_result, beta=beta_opt, edge_groups=edge_groups,
+                    edge_groups_all=edge_groups_all)
 
     def _update_iq_plot(self):
         r = self._result
@@ -1405,6 +1499,127 @@ class DecompositionTab(QWidget):
     def set_fp_fpp(self, fp: np.ndarray, fpp: np.ndarray):
         """Backward-compat shim — wraps into single-element list."""
         self.set_elements([{'fp': fp, 'fpp': fpp, 'Z': 0, 'label': 'R1'}])
+
+    # ── Compare variants ──────────────────────────────────────────────────────
+    def _variant_chi2(self, d: dict, q, I, sig, ima: bool):
+        """Reduced χ² of the single-element 3-column model, else None."""
+        if len(self._elements or [1]) != 1 or self._fp is None:
+            return None
+        A = build_A_multi([(self._fp, self._fpp)])
+        P = np.vstack([d['I_MM'], d['I_RM'], d['I_RR']])
+        chi = np.sum(((I - A @ P) / np.maximum(sig, 1e-30)) ** 2)
+        dof = max(I.shape[0] - (2 if ima else 3), 1) * I.shape[1]
+        return float(chi / dof)
+
+    def _run_compare(self):
+        if self._I_matrix is None or self._fp is None:
+            self._lbl_cmp.setText('Load data and compute f\'/f\'\' first'); return
+        if self._chk_diff.isChecked():
+            self._lbl_cmp.setText('Comparison is only available in direct mode'); return
+        chosen = [n for n, cb in self._chk_variant.items() if cb.isChecked()]
+        if not chosen:
+            self._lbl_cmp.setText('Tick at least one variant'); return
+        from .core.decompose import minima_mask, smooth_cs_ratio, combine_by_mask
+        method = self._combo_method.currentText()
+        qmask = ((self._q >= self._spin_qmin.value()) & (self._q <= self._spin_qmax.value()))
+        q, I, sig = self._q[qmask], self._I_matrix[:, qmask], self._sig[:, qmask]
+        if len(q) < 3:
+            self._lbl_cmp.setText('q range too narrow — no data points'); return
+        n_elems = len(self._elements) if self._elements else 1
+        frac, win = self._spin_min_frac.value(), self._spin_win.value()
+        self._lbl_cmp.setText('Running…')
+        run = lambda **f: self._direct_partials(q, I, sig, n_elems, method,
+                                                f.get('nonneg', False), f.get('cs', False),
+                                                f.get('ima', False), f.get('rho'))
+        notes = {}
+        try:
+            raw = {}
+            # base fits (computed on demand, shared between variants)
+            need = set(chosen)
+            if 'Relaxed IMA ρ(q)' in need:
+                need.add('Unconstrained')
+            if 'IMA outside minima' in need:
+                need |= {'C-S inequality', 'C-S equality (IMA)'}
+            if 'Unconstrained' in need:
+                raw['Unconstrained'] = run()
+            if 'C-S inequality' in need:
+                raw['C-S inequality'] = run(nonneg=True, cs=True)
+            if 'C-S equality (IMA)' in need:
+                raw['C-S equality (IMA)'] = run(ima=True)
+            if 'IMA outside minima' in need:
+                base = raw['C-S inequality']
+                m = minima_mask(q, [base['I_MM'], base['I_RR']], win, frac)
+                comb = combine_by_mask(raw['C-S equality (IMA)']['multi'], base['multi'], ~m)
+                d = dict(raw['C-S equality (IMA)'])
+                names = comb['names']
+                d.update(multi=comb,
+                         I_MM=comb['partials'][names.index('I_MM')],
+                         I_RM=comb['partials'][names.index('I_R1M')],
+                         I_RR=comb['partials'][names.index('I_R1R1')],
+                         s_MM=comb['errors'][names.index('I_MM')],
+                         s_RM=comb['errors'][names.index('I_R1M')],
+                         s_RR=comb['errors'][names.index('I_R1R1')])
+                raw['IMA outside minima'] = d
+                notes['IMA outside minima'] = f'{int(m.sum())}/{len(q)} q-points treated as minima'
+            if 'Relaxed IMA ρ(q)' in need:
+                u = raw['Unconstrained']
+                rho = smooth_cs_ratio(q, u['I_MM'], u['I_RM'], u['I_RR'],
+                                      u['s_MM'], u['s_RR'], win)
+                raw['Relaxed IMA ρ(q)'] = run(ima=True, rho=rho)
+                raw['Relaxed IMA ρ(q)']['rho'] = rho
+                notes['Relaxed IMA ρ(q)'] = f'median ρ = {np.median(rho):.2f}'
+        except Exception as e:
+            self._lbl_cmp.setText(f'Error: {e}'); return
+        self._variants = {}
+        chi_txt = []
+        for name in VARIANTS:
+            if name not in chosen:
+                continue
+            d = raw[name]
+            res = dict(q=q, diff_mode=False, variant=name, I_raw=I, sig_raw=sig, **d)
+            res['cs_ratio'] = cauchy_schwarz_ratio(d['I_MM'], d['I_RM'], d['I_RR'])
+            res['chi2_red'] = self._variant_chi2(d, q, I, sig, name != 'Unconstrained'
+                                                 and name != 'C-S inequality')
+            self._variants[name] = res
+            c = 'n/a' if res['chi2_red'] is None else f"{res['chi2_red']:.3g}"
+            chi_txt.append(f'{name}: {c}' + (f' ({notes[name]})' if name in notes else ''))
+        self._lbl_cmp.setText('Reduced χ² — ' + '   |   '.join(chi_txt)
+                              + ('' if n_elems == 1 else '   (χ² only for 1 element)'))
+        self._update_compare_plots()
+        self.variants_done.emit(dict(self._variants))
+
+    def _update_compare_plots(self, _=None):
+        logi = self._chk_cmp_logi.isChecked()
+        logq = self._chk_cmp_logq.isChecked()
+        dash = pg.QtCore.Qt.PenStyle.DashLine
+        for key, pw in self._cmp_plots.items():
+            pw.clear()
+            if key == 'CS':
+                pw.addItem(pg.InfiniteLine(pos=1.0, angle=0, pen=pg.mkPen(
+                    '#ef5350', width=1.2, style=dash)))
+            pw.setLogMode(x=logq, y=(logi and key != 'CS'))
+            if pw.plotItem.legend is not None:
+                pw.plotItem.legend.clear()
+        for name, res in self._variants.items():
+            if not self._chk_variant[name].isChecked():
+                continue
+            col = _VARIANT_COLORS[name]
+            wd = _VARIANT_WIDTH[name]
+            q = res['q']
+            for key in ('I_MM', 'I_RM', 'I_RR'):
+                y = res[key]
+                pw = self._cmp_plots[key]
+                if logi:
+                    pos, neg = y > 0, y < 0
+                    pw.plot(q, np.where(pos, y, np.nan), pen=pg.mkPen(col, width=wd),
+                            name=name, connect='finite')
+                    if neg.any():
+                        pw.plot(q, np.where(neg, -y, np.nan),
+                                pen=pg.mkPen(col, width=1.5, style=dash), connect='finite')
+                else:
+                    pw.plot(q, y, pen=pg.mkPen(col, width=wd), name=name)
+            cs = np.minimum(np.nan_to_num(res['cs_ratio'], posinf=2.0), 2.0)
+            self._cmp_plots['CS'].plot(q, cs, pen=pg.mkPen(col, width=wd), name=name)
 
     def get_result(self) -> dict | None:
         return self._result

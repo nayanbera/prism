@@ -103,3 +103,48 @@ def test_per_edge_two_groups_with_offset():
     assert np.allclose(p['I_R1M']**2, p['I_MM'] * p['I_R1R1'], rtol=1e-6, atol=1e-9)
     assert np.allclose(p['I_R1R2']**2, p['I_R1R1'] * p['I_R2R2'], rtol=1e-6, atol=1e-9)
     assert np.allclose(p['I_R1R1'], F1**2, rtol=0.05, atol=0.02)
+
+
+# ── relaxed variants ──────────────────────────────────────────────────────────
+
+def test_minima_mask_flags_minima_not_monotonic_decay():
+    q = np.logspace(-2, 0, 120)
+    x = q * 30
+    sphere = (3 * (np.sin(x) - x * np.cos(x)) / x**3) ** 2          # minima at tan x = x
+    assert not dec.minima_mask(q, [np.exp(-(q * 20) ** 2 / 3)]).any()   # Guinier
+    assert not dec.minima_mask(q, [q ** -4.0]).any()                    # Porod
+    m = dec.minima_mask(q, [sphere + 1e-9], window_dex=0.2, frac=0.3)
+    assert m.any() and not m[q < 0.05].any()
+
+
+def test_smooth_ratio_one_for_rank1_and_below_one_otherwise():
+    q = np.linspace(0.02, 0.4, 40)
+    one = np.ones_like(q); s = 1e-3 * one
+    MM, RR = 4.0 * one, 2.0 * one
+    assert np.allclose(dec.smooth_cs_ratio(q, MM, np.sqrt(MM * RR), RR, s, s), 1.0)
+    assert np.allclose(dec.smooth_cs_ratio(q, MM, 0.5 * np.sqrt(MM * RR), RR, s, s), 0.25)
+    # unreliable points (below SNR) -> falls back to 1
+    assert np.allclose(dec.smooth_cs_ratio(q, 1e-6 * one, 0 * one, 1e-6 * one, s, s), 1.0)
+
+
+def test_relaxed_ima_follows_rho():
+    q = np.linspace(0.02, 0.4, 25)
+    fp, fpp = _energies()
+    FM, FR = _amps(q)
+    rho = np.linspace(1.0, 0.4, len(q))
+    P = np.vstack([FM**2, np.sqrt(rho) * FM * FR, FR**2])           # rank-2 with known ρ(q)
+    I = dec.build_A(fp, fpp) @ P
+    sig = 1e-4 * I.max(axis=0)[None, :] + np.zeros_like(I)
+    r = dec.decompose_multi(q, I, sig, [(fp, fpp)], ima=True, rho=rho)
+    MM, RM, RR = r['partials']
+    assert np.allclose(RM**2, rho * MM * RR, rtol=1e-8, atol=1e-12)
+    assert np.allclose(r['partials'], P, rtol=2e-3, atol=2e-3)
+    exact = dec.decompose_multi(q, I, sig, [(fp, fpp)], ima=True)['partials']
+    assert not np.allclose(exact, P, rtol=2e-3, atol=2e-3)         # exact IMA is biased here
+
+
+def test_combine_by_mask():
+    a = {'partials': np.ones((3, 4)), 'errors': np.ones((3, 4)), 'names': ['x']}
+    b = {'partials': np.zeros((3, 4)), 'errors': np.zeros((3, 4)), 'names': ['x']}
+    c = dec.combine_by_mask(a, b, np.array([True, False, True, False]))
+    assert c['partials'][0].tolist() == [1, 0, 1, 0]

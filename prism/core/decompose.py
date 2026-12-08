@@ -240,33 +240,36 @@ def _ima_partials(F: np.ndarray, pairs: list) -> np.ndarray:
 
 def _ima_solve(A: np.ndarray, b: np.ndarray, w: np.ndarray, pairs: list,
                n_F: int, starts: list, offs: np.ndarray | None = None,
-               ols: bool = False) -> tuple:
+               ols: bool = False, c: np.ndarray | None = None) -> tuple:
     """Weighted LSQ for  b ≈ A·p(F) + offs·δ,  p_k = F_a·F_b,  F_0 ≥ 0.
 
     offs : (N_E, n_off) optional linear nuisance columns (per-edge offsets).
+    c : optional per-partial factors, p_k = c_k·F_a·F_b (relaxed IMA uses c = √ρ for the
+        off-diagonal partials, so that I_RM² = ρ·I_MM·I_RR).
     starts : list of initial (F, δ) pairs; the lowest-cost result is kept.
     Returns (F, δ, partials, 1σ errors of the partials, cost).
     """
     n_off = 0 if offs is None else offs.shape[1]
     Aw, bw = A * w[:, None], b * w
     Ow = None if offs is None else offs * w[:, None]
-    pa = np.array([a for a, _ in pairs]); pb = np.array([c for _, c in pairs])
+    pa = np.array([a for a, _ in pairs]); pb = np.array([bb for _, bb in pairs])
+    cc = np.ones(len(pairs)) if c is None else np.asarray(c, float)
 
     def dp_dF(F):
         D = np.zeros((len(pairs), n_F))
-        for k, (a, c) in enumerate(pairs):
-            if a == c:
+        for k, (a, bb) in enumerate(pairs):
+            if a == bb:
                 D[k, a] = 2.0 * F[a]
             else:
-                D[k, a], D[k, c] = F[c], F[a]
-        return D
+                D[k, a], D[k, bb] = F[bb], F[a]
+        return D * cc[:, None]
 
     def split(y):
         return y[:n_F], y[n_F:]
 
     def resid(y):
         F, d = split(y)
-        r = Aw @ (F[pa] * F[pb]) - bw
+        r = Aw @ (cc * F[pa] * F[pb]) - bw
         return r if Ow is None else r + Ow @ d
 
     def jac(y):
@@ -290,7 +293,7 @@ def _ima_solve(A: np.ndarray, b: np.ndarray, w: np.ndarray, pairs: list,
     if best is None:
         raise RuntimeError('IMA fit failed')
     F, d = split(best.x)
-    parts = _ima_partials(F, pairs)
+    parts = cc * _ima_partials(F, pairs)
     J = jac(best.x)
     dof = max(len(b) - (n_F + n_off), 1)
     try:
@@ -320,6 +323,63 @@ def _ima_starts(x_u: dict, prev_F, n_elem: int, d0) -> list:
     if prev_F is not None:
         starts.insert(0, (np.asarray(prev_F, float), d0))
     return starts
+
+
+# ── Relaxed variants of the IMA ───────────────────────────────────────────────
+
+def minima_mask(q: np.ndarray, curves: list, window_dex: float = 0.2,
+                frac: float = 0.3) -> np.ndarray:
+    """True at q inside a form-factor minimum of any curve in `curves`.
+
+    A point is "in a minimum" when the (3-point median smoothed) curve is below
+    frac × the smaller of the highest values within ±window_dex (in log10 q) on its left
+    and on its right, i.e. both neighbouring sides are clearly higher.  Monotonic decay
+    (Guinier, Porod) is never flagged.
+    """
+    from scipy.ndimage import median_filter
+    lq = np.log10(q)
+    mask = np.zeros(len(q), bool)
+    for y in curves:
+        y = median_filter(np.maximum(np.asarray(y, float), 0.0), size=3, mode='nearest')
+        for i in range(len(q)):
+            left = y[(lq >= lq[i] - window_dex) & (lq <= lq[i])].max()
+            right = y[(lq >= lq[i]) & (lq <= lq[i] + window_dex)].max()
+            if y[i] < frac * min(left, right):
+                mask[i] = True
+    return mask
+
+
+def smooth_cs_ratio(q, I_MM, I_RM, I_RR, s_MM, s_RR, window_dex: float = 0.15,
+                    snr_min: float = 3.0) -> np.ndarray:
+    """Smooth estimate ρ(q) ∈ [0, 1] of I_RM²/(I_MM·I_RR) from an unconstrained fit.
+
+    The raw ratio is only used where I_MM and I_RR are both ≥ snr_min·σ; it is clipped to
+    [0, 1] and replaced by the median of the (up to 7) nearest reliable points within
+    ±window_dex (log10 q).  Where there is no reliable point in the window, ρ = 1 (exact IMA).
+    """
+    q = np.asarray(q, float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        r = I_RM ** 2 / (I_MM * I_RR)
+    good = (np.isfinite(r) & (I_MM > snr_min * s_MM) & (I_RR > snr_min * s_RR)
+            & (I_MM > 0) & (I_RR > 0))
+    r = np.clip(np.where(good, r, np.nan), 0.0, 1.0)
+    lq = np.log10(q)
+    rho = np.ones(len(q))
+    for i in range(len(q)):
+        dist = np.where(good, np.abs(lq - lq[i]), np.inf)
+        near = np.argsort(dist)[:7]
+        near = near[dist[near] <= window_dex]
+        if near.size:
+            rho[i] = float(np.median(r[near]))
+    return np.clip(rho, 0.0, 1.0)
+
+
+def combine_by_mask(res_in: dict, res_out: dict, mask: np.ndarray) -> dict:
+    """Multi-element result: partials/errors of res_in where mask is True, else res_out."""
+    out = dict(res_out)
+    out['partials'] = np.where(mask[None, :], res_in['partials'], res_out['partials'])
+    out['errors'] = np.where(mask[None, :], res_in['errors'], res_out['errors'])
+    return out
 
 
 # ── Direct decomposition ──────────────────────────────────────────────────────
@@ -551,7 +611,8 @@ def _multi_constraints(names: list, n_elem: int, nonneg: bool,
 
 
 def _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_groups,
-                  N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx) -> None:
+                  N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx,
+                  rho=None) -> None:
     """IMA fit for the per-edge extended matrix.  parts[:, q] already holds the
     unconstrained solution (used for starting values)."""
     A_phys = A_ext[:, N_groups:]
@@ -575,7 +636,8 @@ def _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_grou
         st = _ima_starts({'MM': parts[MM_idx, qi], 'RM': parts[rm, qi], 'RR': parts[rr, qi]},
                          prev, N_elem, d0)
         F, d, p, e, _ = _ima_solve(A, I_use[:, qi], np.ones_like(w) if ols else w,
-                                   pairs, N_elem + 1, st, offs=offs, ols=ols)
+                                   pairs, N_elem + 1, st, offs=offs, ols=ols,
+                                   c=_ima_coeffs(pairs, None if rho is None else rho[qi]))
         parts[:, qi], errs[:, qi], prev, prev_d = p, e, F, d
         c = np.full(N_elem, np.nan)
         level = F[0] ** 2
@@ -598,6 +660,7 @@ def decompose_multi_per_edge(
     nonneg: bool = True,
     enforce_cs: bool = False,
     ima: bool = False,
+    rho: np.ndarray | None = None,
 ) -> dict:
     """Global WLS with per-edge offset columns for N-element ASAXS.
 
@@ -666,7 +729,7 @@ def decompose_multi_per_edge(
         A = build_A(fp0, fpp0)
         if ima:
             p3 = np.zeros((3, NQ)); e3 = np.zeros((3, NQ))
-            _ima_direct(A, I_use, sig_use, ['I_MM', 'I_R1M', 'I_R1R1'], 1, method, p3, e3)
+            _ima_direct(A, I_use, sig_use, ['I_MM', 'I_R1M', 'I_R1R1'], 1, method, p3, e3, rho=rho)
             for src, idx in enumerate((MM_idx, RM_idx[0], RR_idx[0])):
                 parts[idx], errs[idx] = p3[src], e3[src]
             return {'names': names, 'partials': parts, 'errors': errs,
@@ -741,7 +804,7 @@ def decompose_multi_per_edge(
 
     if ima:
         _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_groups,
-                      N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx)
+                      N_groups, method, parts, errs, C_local, RM_idx, RR_idx, MM_idx, rho=rho)
         return {'names': names, 'partials': parts, 'errors': errs, 'C_local': C_local}
 
     if nonneg or enforce_cs:
@@ -759,8 +822,17 @@ def decompose_multi_per_edge(
     return {'names': names, 'partials': parts, 'errors': errs, 'C_local': C_local}
 
 
-def _ima_direct(A, I_use, sig_use, names, n_elem, method, parts, errs) -> None:
-    """IMA fit at every q for a plain (no offset columns) design matrix; fills parts/errs."""
+def _ima_coeffs(pairs: list, rho_q) -> np.ndarray | None:
+    """√ρ on the off-diagonal partials, 1 on the diagonal ones (None if ρ is not given)."""
+    if rho_q is None:
+        return None
+    return np.array([1.0 if a == b else np.sqrt(float(np.clip(rho_q, 0.0, 1.0)))
+                     for a, b in pairs])
+
+
+def _ima_direct(A, I_use, sig_use, names, n_elem, method, parts, errs, rho=None) -> None:
+    """IMA fit at every q for a plain (no offset columns) design matrix; fills parts/errs.
+    rho : optional (NQ,) ratio ρ(q) ≤ 1 → relaxed IMA, I_RiM² = ρ·I_MM·I_RiRi."""
     pairs = _ima_pairs(names)
     mm, rm, rr = (names.index('I_MM'),
                   [names.index(f'I_R{i+1}M') for i in range(n_elem)],
@@ -773,7 +845,8 @@ def _ima_direct(A, I_use, sig_use, names, n_elem, method, parts, errs) -> None:
         x_u, _ = _ols_with_errors(A, I_use[:, j]) if ols else _wls_with_errors(A, I_use[:, j], w)
         st = _ima_starts({'MM': x_u[mm], 'RM': x_u[rm], 'RR': x_u[rr]}, prev, n_elem, [])
         F, _, p, e, _ = _ima_solve(A, I_use[:, j], np.ones_like(w) if ols else w,
-                                   pairs, n_elem + 1, st, ols=ols)
+                                   pairs, n_elem + 1, st, ols=ols,
+                                   c=_ima_coeffs(pairs, None if rho is None else rho[j]))
         parts[:, j], errs[:, j], prev = p, e, F
 
 
@@ -789,6 +862,7 @@ def decompose_multi(
     nonneg: bool = True,
     enforce_cs: bool = False,
     ima: bool = False,
+    rho: np.ndarray | None = None,
 ) -> dict:
     """Multi-element direct decomposition.
     elements: list of (fp, fpp) pairs.
@@ -802,6 +876,8 @@ def decompose_multi(
     ima: Isotropic Monodisperse Approximation — every partial is a product of real
          amplitudes, I_ij = F_i·F_j (F_M ≥ 0), so I_RiM² = I_MM·I_RiRi holds as an
          equality (and I_RiRj = F_Ri·F_Rj).  Overrides nonneg / enforce_cs.
+    rho: optional (NQ,) ratio ρ(q) ∈ [0, 1] (with ima=True): relaxed IMA, off-diagonal
+         partials scaled by √ρ so that I_RiM² = ρ·I_MM·I_RiRi (ρ = 1 is the exact IMA).
     Returns dict with keys:
       'names'    : list of partial names (length n_cols)
       'partials' : ndarray (n_cols, NQ) — best-fit values
@@ -823,7 +899,7 @@ def decompose_multi(
 
     lb, cs = _multi_constraints(names, len(elements), nonneg, enforce_cs)
     if ima:
-        _ima_direct(A, I_use, sig_use, names, len(elements), method, parts, errs)
+        _ima_direct(A, I_use, sig_use, names, len(elements), method, parts, errs, rho=rho)
         return {'names': names, 'partials': parts, 'errors': errs}
     for j in range(NQ):
         sig = np.maximum(sig_use[:, j], 1e-30)

@@ -6,6 +6,7 @@ from datetime import datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QPushButton,
     QLabel, QLineEdit, QFileDialog, QCheckBox, QFormLayout, QMessageBox,
+    QVBoxLayout as _VBox,
 )
 from PyQt6.QtCore import pyqtSignal
 
@@ -15,6 +16,8 @@ class ExportTab(QWidget):
         super().__init__(parent)
         self._decomp: dict | None = None
         self._ift:    dict | None = None
+        self._variants: dict = {}
+        self._variant_checks: dict = {}
         self._build_ui()
 
     # ── UI ────────────────────────────────────────────────────────────────────
@@ -37,6 +40,12 @@ class ExportTab(QWidget):
         self._chk_iq_txt = QCheckBox('txt (space-separated)')
         self._chk_iq_txt.setChecked(True)
         glay_iq.addRow(self._chk_iq_txt)
+
+        # Multiple choice: which decomposition variant(s) to save
+        self._var_box = QGroupBox('Variants to save (tick one or more)')
+        self._var_lay = _VBox(self._var_box)
+        glay_iq.addRow(self._var_box)
+        self._rebuild_variant_checks()
 
         btn_iq = QPushButton('Save partial I(q)…')
         btn_iq.clicked.connect(self._save_iq)
@@ -68,25 +77,67 @@ class ExportTab(QWidget):
                 f'# Sample: {self._edit_name.text()}\n'
                 f'# Created: {datetime.now().isoformat(timespec="seconds")}\n')
 
+    @staticmethod
+    def _slug(name: str) -> str:
+        import re
+        return re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-')
+
+    def _rebuild_variant_checks(self):
+        """One checkbox per available variant: the current result plus every compared one."""
+        old = {n: cb.isChecked() for n, cb in self._variant_checks.items()}
+        while self._var_lay.count():
+            w = self._var_lay.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self._variant_checks = {}
+        names = ['Current result (as run in tab 3)'] + list(self._variants)
+        for n in names:
+            cb = QCheckBox(n)
+            cb.setChecked(old.get(n, n.startswith('Current')))
+            self._var_lay.addWidget(cb)
+            self._variant_checks[n] = cb
+
+    def _selected_variants(self) -> list:
+        out = []
+        for n, cb in self._variant_checks.items():
+            if not cb.isChecked():
+                continue
+            if n.startswith('Current'):
+                if self._decomp is not None:
+                    out.append((n, '', self._decomp))
+            elif n in self._variants:
+                out.append((n, self._slug(n), self._variants[n]))
+        return out
+
+    @staticmethod
+    def _write_iq(path, d: dict, header: str, label: str):
+        z = np.zeros_like(d['q'])
+        cols = np.column_stack([d['q'], d['I_MM'], d.get('s_MM', z), d['I_RM'], d.get('s_RM', z),
+                                d['I_RR'], d.get('s_RR', z)])
+        hdr = (header + f'# Variant: {label}\n'
+               '# Columns: q[Å⁻¹]  I_MM  σ_MM  I_RM  σ_RM  I_RR  σ_RR  [cm⁻¹]\n')
+        np.savetxt(path, cols, header=hdr, comments='')
+
     def _save_iq(self):
-        if self._decomp is None:
-            QMessageBox.warning(self, 'No data', 'Run decomposition first.'); return
-        d = self._decomp
+        sel = self._selected_variants()
+        if not sel:
+            QMessageBox.warning(self, 'No data',
+                                'Run decomposition (and tick at least one variant) first.'); return
         path, _ = QFileDialog.getSaveFileName(
             self, 'Save partial I(q)', f'{self._edit_name.text()}_partials_Iq.txt',
             'Text files (*.txt *.dat);;All files (*)')
         if not path:
             return
-        cols = np.column_stack([
-            d['q'],
-            d['I_MM'], d.get('s_MM', np.zeros_like(d['q'])),
-            d['I_RM'], d.get('s_RM', np.zeros_like(d['q'])),
-            d['I_RR'], d.get('s_RR', np.zeros_like(d['q'])),
-        ])
-        hdr = (self._header('I(q)') +
-               '# Columns: q[Å⁻¹]  I_MM  σ_MM  I_RM  σ_RM  I_RR  σ_RR  [cm⁻¹]\n')
-        np.savetxt(path, cols, header=hdr, comments='')
-        self._lbl_iq.setText(f'Saved → {Path(path).name}')
+        base = Path(path)
+        header = self._header('I(q)')
+        written = []
+        for n, slug, d in sel:
+            # one variant -> exactly the chosen name; several -> <name>_<variant>.<ext>
+            target = base if len(sel) == 1 else base.with_name(
+                f'{base.stem}_{slug or "current"}{base.suffix}')
+            self._write_iq(target, d, header, n)
+            written.append(target.name)
+        self._lbl_iq.setText('Saved → ' + ', '.join(written))
 
     def _save_pr(self):
         if self._ift is None:
@@ -141,6 +192,12 @@ class ExportTab(QWidget):
     # ── Public API ────────────────────────────────────────────────────────────
     def set_decomposition(self, result: dict):
         self._decomp = result
+        self._lbl_iq.setText('Ready to save')
+
+    def set_variants(self, variants: dict):
+        """Results of the tab-3 variant comparison {name: result dict}."""
+        self._variants = dict(variants)
+        self._rebuild_variant_checks()
         self._lbl_iq.setText('Ready to save')
 
     def set_ift(self, result: dict):
