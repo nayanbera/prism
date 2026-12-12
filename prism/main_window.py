@@ -11,6 +11,7 @@ from .export_tab import ExportTab
 from .sim_data_tab import SimDataTab
 from .fprime_tab import FPrimeTab
 from .console_tab import ConsoleTab
+from .xrf_tab import XRFTab
 
 
 class MainWindow(QMainWindow):
@@ -29,6 +30,7 @@ class MainWindow(QMainWindow):
         self._export_tab  = ExportTab()
         self._sim_tab     = SimDataTab()
         self._fp_tab      = FPrimeTab()
+        self._xrf_tab     = XRFTab()
         self._console_tab = ConsoleTab()
 
         tabs.addTab(self._data_tab,   '1 · Data')
@@ -38,7 +40,8 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._export_tab, '5 · Export')
         tabs.addTab(self._sim_tab,    '6 · Sim/Fit')
         tabs.addTab(self._fp_tab,     "7 · f′/f″ calculation")
-        tabs.addTab(self._console_tab, '8 · CLI console')
+        tabs.addTab(self._xrf_tab,    '8 · XRF (MCA)')
+        tabs.addTab(self._console_tab, '9 · CLI console')
         self._console_tab.set_token_provider(self._console_tokens)
         self._tabs = tabs
 
@@ -52,6 +55,7 @@ class MainWindow(QMainWindow):
         self._fp_tab.apply_requested.connect(self._on_kk_apply)
         self._fp_tab.revert_requested.connect(self._on_kk_revert)
         self._fp_tab.done.connect(lambda: self._tabs.setCurrentWidget(self._data_tab))
+        self._xrf_tab.send_xrf.connect(self._on_xrf_from_mca)
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._decomp_tab.variants_done.connect(self._export_tab.set_variants)
@@ -95,6 +99,11 @@ class MainWindow(QMainWindow):
         label = f'Element {slot + 1}'
         self._fp_tab.request(slot, Z, shell, label)
         self._tabs.setCurrentWidget(self._fp_tab)
+
+    def _on_xrf_from_mca(self, xrf: dict):
+        self._data_tab.set_xrf(xrf)
+        self._tabs.setCurrentWidget(self._data_tab)
+        self._status.showMessage('XRF from MCA ROI set as the fluorescence shape (Data tab)', 5000)
 
     def _on_tab_changed(self, _idx: int):
         # left the f'/f'' tab without applying: tell the Data tab what is really in use

@@ -1,0 +1,105 @@
+"""XRF (MCA) tab, headless Qt."""
+import os
+
+import numpy as np
+import pytest
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+pytest.importorskip('PyQt6')
+pytest.importorskip('h5py')
+from PyQt6.QtCore import QSettings  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from test_xrf_mca import _record, _scan  # noqa: E402
+
+
+@pytest.fixture(scope='module')
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def tab(app, tmp_path):
+    from prism.xrf_tab import XRFTab
+    return XRFTab(settings=QSettings(str(tmp_path / 'xrf.ini'), QSettings.Format.IniFormat))
+
+
+def test_load_fallback_roi_monitor_csv(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))                                    # record found automatically
+    r = tab.result()
+    assert set(r['sources']) == {'scan record: xtal_ene'}
+    assert 'scan record: xtal_ene (4/4)' in tab._lbl_status.text()
+    assert len(tab._rois) == 1                                 # auto ROI on the strongest peak
+    tab._rois[0].update(lo=10, hi=13)
+    tab._sync_table()
+    tab._refresh()
+    y = tab.result()['series']['ROI 1'][0]
+    assert np.allclose(y, [40, 80, 120, 160])                  # ICR/OCR=2, live=2 s
+    # monitor from the scan record: i0 = 1000*n
+    tab._cmb_mon.setCurrentIndex(tab._cmb_mon.findText('scan record: i0'))
+    assert np.allclose(tab.result()['series']['ROI 1'][0], y / (1000.0 * np.arange(1, 5)))
+    tab._cmb_mon.setCurrentIndex(0)
+    # editing the table moves the ROI
+    tab._table.item(0, 2).setText('11')
+    assert np.allclose(tab.result()['series']['ROI 1'][0], [20, 40, 60, 80])
+    csv = tmp_path / 'o.csv'
+    tab.write_csv(str(csv))
+    txt = csv.read_text()
+    assert '# energy source: scan record: xtal_ene (4/4)' in txt and 'ROI 1_sigma' in txt
+
+
+def test_user_field_name_persists_and_overrides(tab, tmp_path, app):
+    import h5py
+    d = _scan(tmp_path)
+    for p in sorted(d.glob('*.h5')):
+        with h5py.File(p, 'a') as f:
+            f['entry/instrument/NDAttributes/E_mono_eV'] = np.array([9000.0])
+    tab.load_folder(str(d))
+    assert set(tab.result()['sources']) == {'missing'}
+    assert 'no value' in tab._lbl_status.text()
+    tab._ed_h5key.setText('E_mono_eV')
+    tab._cmb_unit.setCurrentIndex(1)                           # eV
+    tab._ed_h5key.editingFinished.emit()
+    assert set(tab.result()['sources']) == {'HDF5: E_mono_eV'} and np.allclose(tab.result()['E'], 9.0)
+    from prism.xrf_tab import XRFTab
+    t2 = XRFTab(settings=tab._qs)                              # remembered in a new session
+    assert t2._ed_h5key.text() == 'E_mono_eV' and t2._cmb_unit.currentIndex() == 1
+
+
+def test_send_to_data_tab(app, tmp_path, monkeypatch):
+    monkeypatch.setenv('PRISM_DB_DIR', str(tmp_path / 'db'))
+    from prism.main_window import MainWindow
+    w = MainWindow()
+    w._xrf_tab._qs = QSettings(str(tmp_path / 'x.ini'), QSettings.Format.IniFormat)
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    w._xrf_tab.load_folder(str(d))
+    w._xrf_tab._btn_send.click()
+    dt = w._data_tab
+    assert dt._fl_method.currentIndex() == 1 and len(dt._xrf['E']) == 4
+    assert 'scan record' in dt._xrf['label'] and w._tabs.currentWidget() is dt
+
+
+def test_single_element_stuhrmann_shows_every_energy(app, tmp_path, monkeypatch):
+    import glob
+    monkeypatch.setenv('PRISM_DB_DIR', str(tmp_path / 'db'))
+    from prism.core.io import load_file
+    from prism.main_window import MainWindow
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    files = sorted(glob.glob(os.path.join(root, 'test_data', 'au_sio2', 'Au_SiO2_*keV.dat')))
+    if not files:
+        pytest.skip('no test SAXS data')
+    dt = MainWindow()._data_tab
+    for p in files:
+        ds = load_file(p)
+        ds['active'] = True
+        dt._datasets.append(ds)
+    dt._sort_and_emit()
+    cb = dt._elem_combo[0]
+    cb.setCurrentIndex(next(i for i in range(cb.count())
+                            if cb.itemText(i).startswith('Au') and 'L3' in cb.itemText(i)))
+    dt._update_stuhr_slice(0.1)
+    n = sum(1 for it in dt._slice_items[0] if type(it).__name__ == 'ScatterPlotItem')
+    assert n == len(files)                      # was len(files) - 1 (max-f' point dropped)

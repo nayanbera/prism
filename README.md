@@ -17,7 +17,8 @@ A PyQt6 desktop application for analysing anomalous small-angle X-ray scattering
 | **5 · Export** | Save all results (partials, PDDFs, metadata) to file |
 | **6 · Sim/Fit** | Generate synthetic ASAXS datasets from a multi-shell sphere model; supports N=1–3 elements, lognormal polydispersity, Poissonian noise |
 | **7 · f′/f″ calculation** | Independent of the SAXS data: f′/f″ from a measured absorption edge (Kramers–Kronig), with a database of saved calculations |
-| **8 · CLI console** | The `prism-cli` commands typed inside the GUI, with history, completion and `$FILES` / `$ELEM1..3` tokens |
+| **8 · XRF (MCA)** | Dante MCA spectra (one `.h5` per energy) → ROI counts vs energy. Drag ROIs on the summed spectrum; counts × ICR/OCR ÷ live time, optional ÷ monitor, optional side-band background. Energy comes from the HDF5 field(s) you name (default `Mono_Energy`; `NaN` counts as missing), else the scan record `runs/<uid>.jsonl` (`xtal_ene`, events matched to files by order), else a manual start/step; the source in use is always shown and written to the CSV. *Use as XRF in Data tab* feeds the fluorescence background |
+| **9 · CLI console** | The `prism-cli` commands typed inside the GUI, with history, completion and `$FILES` / `$ELEM1..3` tokens |
 
 **Choosing the datasets.** Click rows in the Data table (Ctrl/Shift for several); only the
 selected rows enter the analyses. With nothing selected, all rows are used. *Select all* /
@@ -288,7 +289,7 @@ prism-cli decompose data/*keV.dat --element "Au L3" --kk scan.dat:Au:L3:transmis
 prism-cli ift run1.npz --dmax 100 --out run1_ift.npz
 ```
 
-The same commands can be typed in the GUI: tab **8 · CLI console** runs them in a
+The same commands can be typed in the GUI: tab **9 · CLI console** runs them in a
 separate process (the GUI stays responsive; **Stop** cancels). It has ↑/↓ history, Tab
 completion, `cd`/`ls`/`pwd`/`help`, wildcard expansion, and the tokens `$FILES` (the
 datasets loaded in the Data tab) and `$ELEM1`–`$ELEM3` (e.g. `Au L3`), so

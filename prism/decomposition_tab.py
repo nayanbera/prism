@@ -1332,6 +1332,8 @@ class DecompositionTab(QWidget):
                 mask = (eg_all == panel_i)
                 if mask.sum() < 3:
                     mask = np.ones(len(fp), dtype=bool)   # fallback: show all
+            elif n_elems == 1:
+                mask = np.ones(len(fp), dtype=bool)       # single element: show every energy
             else:
                 fp_max   = float(np.max(fp))
                 fp_range = float(np.max(fp) - np.min(fp))

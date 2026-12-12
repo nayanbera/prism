@@ -675,6 +675,16 @@ class DataTab(QWidget):
         except Exception as ex:
             QMessageBox.warning(self, 'XRF load error', f'{Path(path).name}:\n{ex}')
 
+    def set_xrf(self, xrf: dict):
+        """Use XRF data (keys E [keV], y, i0 or None, label) from another tab; selects method 'XRF data'."""
+        E = np.asarray(xrf['E'], dtype=float)
+        self._xrf = dict(E=E, y=np.asarray(xrf['y'], dtype=float), i0=xrf.get('i0'),
+                         label=xrf.get('label', ''))
+        self._lbl_xrf.setText(f'{self._xrf["label"]}  ({len(E)} pts, '
+                              f'{np.nanmin(E):.4f}–{np.nanmax(E):.4f} keV)')
+        self._fl_method.setCurrentIndex(1)
+        self._clear_fluor()
+
     def _fluor_shape(self, method: int) -> np.ndarray:
         """s(E_k) at every dataset energy for method 1 (XRF) or 2 (absorption)."""
         E = np.array([d['energy'] if d['energy'] is not None else np.nan
@@ -1207,13 +1217,17 @@ class DataTab(QWidget):
                 pw.setLabel('bottom', f"f'  (e) — elem {elem_i+1}")
                 title_suffix = f"f'₁(E)" if n <= 1 else f"f'_{elem_i+1}(E)"
                 pw.setTitle(f"Element {elem_i+1} — I vs {title_suffix}  at q")
-                # Keep only energies with meaningful anomalous contrast for this element.
-                # Energies far from the edge have f'_i near its maximum (background);
-                # filter them out so panels don't show the other element's energy range.
-                fp_max = float(np.max(fp_arr))
-                fp_range = float(np.max(fp_arr) - np.min(fp_arr))
-                threshold = max(0.5, 0.05 * fp_range)
-                near_edge_mask = fp_arr < (fp_max - threshold)
+                # With several elements keep only energies with anomalous contrast for this
+                # element: energies of another element's edge have f'_i near its maximum.
+                if n > 1:
+                    fp_max = float(np.max(fp_arr))
+                    fp_range = float(np.max(fp_arr) - np.min(fp_arr))
+                    threshold = max(0.5, 0.05 * fp_range)
+                    near_edge_mask = fp_arr < (fp_max - threshold)
+                else:
+                    # single element: every energy belongs here, including the far-from-edge
+                    # reference (largest f'), which the filter above would always drop
+                    near_edge_mask = np.ones(len(fp_arr), dtype=bool)
             else:
                 x_vals = np.array([d['energy'] for d in active])
                 pw.setLabel('bottom', 'Energy (keV)')
