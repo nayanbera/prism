@@ -132,9 +132,6 @@ class XRFTab(QWidget):
         self._sp_pt.setSpecialValueText('sum of all')
         self._sp_pt.setToolTip('Show the spectrum of a single point instead of the sum.')
         f.addRow('Spectrum of point:', self._sp_pt)
-        self._chk_logy = QCheckBox('log y (spectrum)')
-        self._chk_logy.setChecked(True)
-        f.addRow(self._chk_logy)
         pl.addWidget(g)
 
         # ROIs
@@ -197,7 +194,12 @@ class XRFTab(QWidget):
         self._coord.setStyleSheet('font-size: 11px; color: #666666;')
         self._ch = [add_crosshair(self._pw_spec, label=self._coord),
                     add_crosshair(self._pw_roi, label=self._coord)]
+        self._chk_sx, self._chk_sy = QCheckBox('log x'), QCheckBox('log y')
+        self._chk_rx, self._chk_ry = QCheckBox('log x'), QCheckBox('log y')
+        self._chk_sy.setChecked(True)                      # spectra: log counts by default
+        right.addLayout(self._scale_row('Spectrum', self._chk_sx, self._chk_sy))
         right.addWidget(self._pw_spec, 1)
+        right.addLayout(self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry))
         right.addWidget(self._pw_roi, 1)
         right.addWidget(self._coord)
         outer.addLayout(right, 1)
@@ -213,8 +215,20 @@ class XRFTab(QWidget):
             w.valueChanged.connect(self._refresh)
         for w in (self._sp_gain, self._sp_off, self._sp_pt):
             w.valueChanged.connect(self._draw_spectrum)
-        self._chk_logy.toggled.connect(self._draw_spectrum)
+        for w in (self._chk_sx, self._chk_sy):
+            w.toggled.connect(self._draw_spectrum)
+        for w in (self._chk_rx, self._chk_ry):
+            w.toggled.connect(self._draw_roi_plot)
         self._set_enabled()
+
+    @staticmethod
+    def _scale_row(title, cx, cy):
+        h = QHBoxLayout()
+        h.addWidget(QLabel(f'<b>{title}</b>'))
+        h.addStretch(1)
+        h.addWidget(cx)
+        h.addWidget(cy)
+        return h
 
     @staticmethod
     def _dsp(lo, hi, dec, val):
@@ -244,11 +258,17 @@ class XRFTab(QWidget):
         u = self._qs.value('unit')
         if u is not None:
             self._cmb_unit.setCurrentIndex(int(u))
+        for k in ('sx', 'sy', 'rx', 'ry'):
+            v = self._qs.value(f'log_{k}')
+            if v is not None:
+                getattr(self, f'_chk_{k}').setChecked(bool(int(v)))
 
     def _save_settings(self):
         for k in self._SETTING_WIDGETS:
             self._qs.setValue(k, getattr(self, f'_ed_{k}').text())
         self._qs.setValue('unit', self._cmb_unit.currentIndex())
+        for k in ('sx', 'sy', 'rx', 'ry'):
+            self._qs.setValue(f'log_{k}', int(getattr(self, f'_chk_{k}').isChecked()))
 
     # ── loading ───────────────────────────────────────────────────────────────
     def _choose_folder(self):
@@ -377,6 +397,8 @@ class XRFTab(QWidget):
             return
         g, o = self._gain()
         a, b = self._regions[i].getRegion()
+        if self._chk_sx.isChecked():                   # view coordinates are log10(x)
+            a, b = 10.0 ** a, 10.0 ** b
         self._rois[i]['lo'] = int(round((a - o) / g))
         self._rois[i]['hi'] = int(round((b - o) / g))
         self._updating = True
@@ -474,10 +496,16 @@ class XRFTab(QWidget):
         g, o = self._gain()
         x = np.arange(len(s)) * g + o
         pw.setLabel('bottom', 'Energy (keV)' if self._sp_gain.value() > 0 else 'channel')
-        pw.setLogMode(y=self._chk_logy.isChecked())
-        pw.plot(x, np.maximum(s, 0.5), pen=pg.mkPen('#333333', width=1))
+        logx = self._chk_sx.isChecked()
+        pw.setLogMode(x=logx, y=self._chk_sy.isChecked())
+        keep = x > 0 if logx else np.ones(len(x), dtype=bool)      # log x cannot show x <= 0
+        pw.plot(x[keep], np.maximum(s, 0.5)[keep], pen=pg.mkPen('#333333', width=1))
+
+        def view(v):                                   # data x -> view x (log10 under log x)
+            return float(np.log10(max(v, 1e-6))) if logx else float(v)
+
         for i, r in enumerate(self._rois):
-            reg = pg.LinearRegionItem(values=(r['lo'] * g + o, r['hi'] * g + o),
+            reg = pg.LinearRegionItem(values=(view(r['lo'] * g + o), view(r['hi'] * g + o)),
                                       brush=pg.mkBrush(_COLORS[i % 6] + '40'),
                                       pen=pg.mkPen(_COLORS[i % 6]))
             reg.sigRegionChangeFinished.connect(lambda _=None, i=i: (self._on_region_moved(i), self._refresh()))
@@ -499,6 +527,7 @@ class XRFTab(QWidget):
                 pw.plot(E[m], y[m], pen=pg.mkPen(_COLORS[i % 6], width=1.5), symbol='o',
                         symbolSize=4, symbolBrush=_COLORS[i % 6], name=name)
         pw.setLabel('left', self._norm_text)
+        pw.setLogMode(x=self._chk_rx.isChecked(), y=self._chk_ry.isChecked())
 
     # ── output ────────────────────────────────────────────────────────────────
     def result(self) -> dict | None:

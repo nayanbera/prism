@@ -91,7 +91,8 @@ def test_single_element_stuhrmann_shows_every_energy(app, tmp_path, monkeypatch)
     files = sorted(glob.glob(os.path.join(root, 'test_data', 'au_sio2', 'Au_SiO2_*keV.dat')))
     if not files:
         pytest.skip('no test SAXS data')
-    dt = MainWindow()._data_tab
+    win = MainWindow()                          # keep the window alive (Qt deletes children with it)
+    dt = win._data_tab
     for p in files:
         ds = load_file(p)
         ds['active'] = True
@@ -103,3 +104,23 @@ def test_single_element_stuhrmann_shows_every_energy(app, tmp_path, monkeypatch)
     dt._update_stuhr_slice(0.1)
     n = sum(1 for it in dt._slice_items[0] if type(it).__name__ == 'ScatterPlotItem')
     assert n == len(files)                      # was len(files) - 1 (max-f' point dropped)
+
+
+def test_log_scales_and_roi_region_roundtrip(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    tab._rois[0].update(lo=10, hi=13)
+    tab._sync_table()
+    tab._refresh()
+    assert tab._pw_spec.plotItem.ctrl.logYCheck.isChecked()         # spectrum: log y by default
+    tab._chk_sx.setChecked(True)
+    tab._chk_ry.setChecked(True)
+    assert tab._pw_spec.plotItem.ctrl.logXCheck.isChecked()
+    assert tab._pw_roi.plotItem.ctrl.logYCheck.isChecked()
+    a, b = tab._regions[0].getRegion()
+    assert np.allclose([a, b], np.log10([10, 13]))                  # drawn in log10 view coordinates
+    tab._on_region_moved(0)
+    assert (tab._rois[0]['lo'], tab._rois[0]['hi']) == (10, 13)     # and converted back unchanged
+    tab._chk_sx.setChecked(False)
+    assert np.allclose(tab._regions[0].getRegion(), [10, 13])
