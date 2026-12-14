@@ -133,9 +133,18 @@ class XRFTab(QWidget):
         g = QGroupBox('Spectrum axis')
         f = QFormLayout(g)
         self._sp_gain = self._dsp(0, 1, 5, 0.0)
-        self._sp_gain.setToolTip('keV per channel; 0 = show channel numbers.')
+        self._sp_gain.setToolTip('Manual override, keV per channel. 0 = use the calibration stored in '
+                                 'the HDF5 files (below); if there is none, show channel numbers.')
         self._sp_off = self._dsp(-10, 10, 5, 0.0)
-        f.addRow('gain (keV/ch) / offset (keV):', self._row(self._sp_gain, self._sp_off))
+        f.addRow('manual gain (keV/ch) / offset (keV):', self._row(self._sp_gain, self._sp_off))
+        self._ed_calslope = QLineEdit('XRF_MCA_CalSlope')
+        self._ed_calslope.setToolTip('HDF5 field (NDAttributes) with the gain; used when the manual gain is 0.')
+        self._ed_caloff = QLineEdit('XRF_MCA_CalOffset')
+        self._ed_caloff.setToolTip('HDF5 field (NDAttributes) with the offset; used when the manual gain is 0.')
+        self._cmb_calunit = QComboBox()
+        self._cmb_calunit.addItems(['eV / channel', 'keV / channel'])
+        f.addRow('file gain / offset fields:', self._row(self._ed_calslope, self._ed_caloff))
+        f.addRow('   unit of those fields:', self._cmb_calunit)
         self._sp_pt = QSpinBox()
         self._sp_pt.setRange(0, 0)
         self._sp_pt.setSpecialValueText('sum of all')
@@ -225,6 +234,9 @@ class XRFTab(QWidget):
             w.valueChanged.connect(self._refresh)
         for w in (self._sp_gain, self._sp_off, self._sp_pt):
             w.valueChanged.connect(self._draw_spectrum)
+        for w in (self._ed_calslope, self._ed_caloff):
+            w.editingFinished.connect(self._refresh)
+        self._cmb_calunit.currentIndexChanged.connect(self._refresh)
         self._sp_pt.valueChanged.connect(self._sync_list)
         self._sp_pt.valueChanged.connect(self._draw_roi_plot)
         self._lst_files.currentRowChanged.connect(self._sp_pt.setValue)
@@ -261,7 +273,7 @@ class XRFTab(QWidget):
         return w
 
     # ── settings ──────────────────────────────────────────────────────────────
-    _SETTING_WIDGETS = ('h5key', 'reckey', 'icr', 'ocr', 'live')
+    _SETTING_WIDGETS = ('h5key', 'reckey', 'icr', 'ocr', 'live', 'calslope', 'caloff')
 
     def _load_settings(self):
         for k in self._SETTING_WIDGETS:
@@ -271,6 +283,9 @@ class XRFTab(QWidget):
         u = self._qs.value('unit')
         if u is not None:
             self._cmb_unit.setCurrentIndex(int(u))
+        cu = self._qs.value('calunit')
+        if cu is not None:
+            self._cmb_calunit.setCurrentIndex(int(cu))
         for k in ('sx', 'sy', 'rx', 'ry'):
             v = self._qs.value(f'log_{k}')
             if v is not None:
@@ -280,6 +295,7 @@ class XRFTab(QWidget):
         for k in self._SETTING_WIDGETS:
             self._qs.setValue(k, getattr(self, f'_ed_{k}').text())
         self._qs.setValue('unit', self._cmb_unit.currentIndex())
+        self._qs.setValue('calunit', self._cmb_calunit.currentIndex())
         for k in ('sx', 'sy', 'rx', 'ry'):
             self._qs.setValue(f'log_{k}', int(getattr(self, f'_chk_{k}').isChecked()))
 
@@ -353,9 +369,26 @@ class XRFTab(QWidget):
             w.setEnabled(on)
 
     # ── ROIs ──────────────────────────────────────────────────────────────────
-    def _gain(self):
+    def _calib(self):
+        """(gain keV/ch, offset keV, description): manual override, else the HDF5 calibration
+        of the first file, else plain channel numbers (1, 0)."""
         g = self._sp_gain.value()
-        return (g, self._sp_off.value()) if g > 0 else (1.0, 0.0)
+        if g > 0:
+            return g, self._sp_off.value(), f'manual: {g:.5g} keV/ch, offset {self._sp_off.value():.5g} keV'
+        if self._points:
+            m = self._points[0].meta
+            ks, ko = self._ed_calslope.text().strip(), self._ed_caloff.text().strip()
+            sl, of = m.get(ks), m.get(ko, 0.0)
+            if sl is not None and np.isfinite(sl) and sl > 0 and np.isfinite(of):
+                k = 1.0 if self._cmb_calunit.currentIndex() == 1 else 1e-3
+                return (sl * k, of * k,
+                        f'HDF5: {ks} = {sl:.6g}, {ko} = {of:.6g} '
+                        f'({"keV" if k == 1.0 else "eV"}/ch)')
+        return 1.0, 0.0, 'none (channel numbers)'
+
+    def _gain(self):
+        g, o, _ = self._calib()
+        return g, o
 
     def _autoroi(self):
         """Start with one ROI on the strongest peak of the summed spectrum."""
@@ -482,7 +515,8 @@ class XRFTab(QWidget):
         if mon_label:
             norm.append(f'÷ {mon_label}')
         self._norm_text = ' '.join(norm)
-        txt = f'<b>Energy source:</b> {line} &nbsp;|&nbsp; <b>y:</b> {self._norm_text}'
+        txt = (f'<b>Energy source:</b> {line} &nbsp;|&nbsp; <b>y:</b> {self._norm_text}'
+               f'<br><b>Spectrum axis:</b> {self._calib()[2]}')
         if warns:
             txt += '<br><span style="color:#b36b00">⚠ ' + '<br>⚠ '.join(warns) + '</span>'
         self._lbl_status.setText(txt)
@@ -551,7 +585,7 @@ class XRFTab(QWidget):
             pw.setTitle(f'{Path(p.path).name}  —  file {p.number}, {es}')
         g, o = self._gain()
         x = np.arange(len(s)) * g + o
-        pw.setLabel('bottom', 'Energy (keV)' if self._sp_gain.value() > 0 else 'channel')
+        pw.setLabel('bottom', 'Energy (keV)' if self._calib()[0] != 1.0 or self._calib()[1] != 0.0 else 'channel')
         logx = self._chk_sx.isChecked()
         pw.setLogMode(x=logx, y=self._chk_sy.isChecked())
         keep = x > 0 if logx else np.ones(len(x), dtype=bool)      # log x cannot show x <= 0

@@ -142,3 +142,25 @@ def test_file_list_selects_spectrum_and_shows_name(tab, tmp_path):
     assert 'keV' in tab._pw_spec.plotItem.titleLabel.text
     tab._sp_pt.setValue(3)                                     # spinbox drives the list too
     assert tab._lst_files.currentRow() == 3
+
+
+def test_spectrum_axis_uses_hdf5_calibration(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    assert tab._calib()[2].startswith('none')                  # synthetic files have no calibration
+    for p in tab._points:
+        p.meta['XRF_MCA_CalSlope'] = 4.86
+        p.meta['XRF_MCA_CalOffset'] = -540.0
+    tab._refresh()
+    g, o, why = tab._calib()
+    assert g == pytest.approx(0.00486) and o == pytest.approx(-0.54) and why.startswith('HDF5')
+    assert 'HDF5: XRF_MCA_CalSlope' in tab._lbl_status.text()
+    assert tab._pw_spec.getAxis('bottom').labelText == 'Energy (keV)'
+    tab._cmb_calunit.setCurrentIndex(1)                        # keV/ch
+    assert tab._calib()[0] == pytest.approx(4.86)
+    tab._sp_gain.setValue(0.01)                                # manual override wins
+    assert tab._calib()[2].startswith('manual')
+    tab._sp_gain.setValue(0.0)
+    tab._ed_calslope.setText('nope')                           # unknown field -> channels
+    assert tab._calib()[2].startswith('none')
