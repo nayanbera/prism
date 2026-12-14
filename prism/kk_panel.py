@@ -15,7 +15,7 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -45,26 +45,12 @@ def _spin(lo, hi, val, step, dec=1, suffix=' eV'):
     return w
 
 
-_PRESET_EDGES = [
-    {'Z': 79, 'shell': 'L3', 'label': 'Au'},
-    {'Z': 44, 'shell': 'K',  'label': 'Ru'},
-    {'Z': 47, 'shell': 'K',  'label': 'Ag'},
-    {'Z': 78, 'shell': 'L3', 'label': 'Pt'},
-    {'Z': 34, 'shell': 'K',  'label': 'Se'},
-    {'Z': 35, 'shell': 'K',  'label': 'Br'},
-    {'Z': 38, 'shell': 'K',  'label': 'Sr'},
-    {'Z': 30, 'shell': 'K',  'label': 'Zn'},
-    {'Z': 29, 'shell': 'K',  'label': 'Cu'},
-    {'Z': 26, 'shell': 'K',  'label': 'Fe'},
-]
-
-
 class KKPanel(QWidget):
     result_changed = pyqtSignal(object)          # KKResult or None
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._elements: list[dict] = [dict(p) for p in _PRESET_EDGES]
+        self._edges: list[dict] | None = None        # every tabulated K/L edge (built on first use)
         self._data: np.ndarray | None = None
         self._names: list[str] = []
         self._path = ''
@@ -88,9 +74,19 @@ class KKPanel(QWidget):
         bl = QVBoxLayout(box)
 
         form = QFormLayout()
-        self._combo_elem = QComboBox()
-        self._combo_elem.currentIndexChanged.connect(self._on_elem_changed)
-        form.addRow('Element / edge', self._combo_elem)
+        self._combo_elem = QComboBox()                 # element (symbol, Z)
+        self._combo_elem.currentIndexChanged.connect(self._on_element_picked)
+        self._combo_edge = QComboBox()                 # edge of that element
+        self._combo_edge.currentIndexChanged.connect(self._on_elem_changed)
+        form.addRow('Element', self._combo_elem)
+        form.addRow('Edge', self._combo_edge)
+        self._chk_range = QCheckBox('only edges inside the data range')
+        self._chk_range.setChecked(True)
+        self._chk_range.setToolTip('List only the elements/edges whose tabulated edge energy lies '
+                                   'within the energy range of the loaded scan.\nUntick to choose '
+                                   'any element.')
+        self._chk_range.toggled.connect(lambda *_: self._on_range_toggled())
+        form.addRow('', self._chk_range)
 
         row = QHBoxLayout()
         self._btn_load = QPushButton('Load μ(E) file…')
@@ -198,34 +194,111 @@ class KKPanel(QWidget):
         lay.addWidget(box)
         lay.addStretch(1)
         self._on_signal_changed()
-        self._populate_elements()
+        self._populate_elements(select=(79, 'L3'))
         self._update_buttons()
 
     # ── public API ────────────────────────────────────────────────────────────
-    def _populate_elements(self, select=None):
-        self._combo_elem.blockSignals(True)
-        self._combo_elem.clear()
-        for e in self._elements:
-            edge = kk.edge_energy_eV(e['Z'], e['shell'])
-            self._combo_elem.addItem(
-                f"{e['label']} — {e['shell']} ({edge / 1000:.4f} keV)")
-        if select is not None:
-            i = next((k for k, e in enumerate(self._elements)
-                      if (e['Z'], e['shell']) == tuple(select)), -1)
-            if i >= 0:
-                self._combo_elem.setCurrentIndex(i)
-        self._combo_elem.blockSignals(False)
-
-    def select_edge(self, Z: int, shell: str):
-        """Select an edge (adding it to the list if it is not a preset)."""
-        if not any(e['Z'] == Z and e['shell'] == shell for e in self._elements):
+    def _all_edges(self) -> list[dict]:
+        """K, L1, L2, L3 edges of every element (Z = 3..98) with 1-100 keV energies."""
+        if self._edges is None:
+            self._edges = []
             try:
                 import xraydb
-                sym = xraydb.atomic_symbol(Z)
+                for Z in range(3, 99):
+                    sym = xraydb.atomic_symbol(Z)
+                    ed = xraydb.xray_edges(Z)
+                    for sh in ('K', 'L1', 'L2', 'L3'):
+                        if sh in ed and 1000.0 <= ed[sh].energy <= 100000.0:
+                            self._edges.append({'Z': Z, 'label': sym, 'shell': sh,
+                                                'E': float(ed[sh].energy)})
             except Exception:
-                sym = f'Z{Z}'
-            self._elements.append({'Z': Z, 'shell': shell, 'label': sym})
+                pass
+        return self._edges
+
+    def _data_range_eV(self) -> tuple[float, float] | None:
+        if self._data is None:
+            return None
+        try:
+            E, _ = self._energy_mu()
+        except Exception:
+            return None
+        E = E[np.isfinite(E)]
+        return (float(E.min()), float(E.max())) if E.size else None
+
+    def _candidate_edges(self, keep=None) -> list[dict]:
+        """Edges to offer: those inside the data range (if requested and data are loaded);
+        ``keep`` = (Z, shell) is always included."""
+        rng = self._data_range_eV() if self._chk_range.isChecked() else None
+        out = []
+        for e in self._all_edges():
+            if rng is None or rng[0] <= e['E'] <= rng[1] or (e['Z'], e['shell']) == keep:
+                out.append(e)
+        return out
+
+    def _populate_elements(self, select=None):
+        """Rebuild the element and edge lists, keeping the current choice if it is still offered
+        (or ``select`` = (Z, shell))."""
+        cur = select or self.selected_edge()
+        cand = self._candidate_edges(keep=tuple(select) if select else None)
+        zs = []
+        for e in cand:
+            if e['Z'] not in zs:
+                zs.append(e['Z'])
+        self._cand = cand
+        self._combo_elem.blockSignals(True)
+        self._combo_elem.clear()
+        for Z in zs:
+            sym = next(e['label'] for e in cand if e['Z'] == Z)
+            self._combo_elem.addItem(f'{sym}  (Z={Z})', Z)
+        if cur is not None and cur[0] in zs:
+            self._combo_elem.setCurrentIndex(zs.index(cur[0]))
+        self._combo_elem.blockSignals(False)
+        self._fill_edges(cur[1] if cur is not None else None)
+
+    def _fill_edges(self, prefer_shell=None):
+        Z = self._combo_elem.currentData()
+        es = [e for e in getattr(self, '_cand', []) if e['Z'] == Z]
+        self._combo_edge.blockSignals(True)
+        self._combo_edge.clear()
+        for e in es:
+            self._combo_edge.addItem(f"{e['shell']} — {e['E'] / 1000:.4f} keV", e['shell'])
+        shells = [e['shell'] for e in es]
+        if prefer_shell in shells:
+            self._combo_edge.setCurrentIndex(shells.index(prefer_shell))
+        elif 'K' in shells:
+            self._combo_edge.setCurrentIndex(shells.index('K'))
+        elif 'L3' in shells:
+            self._combo_edge.setCurrentIndex(shells.index('L3'))
+        self._combo_edge.blockSignals(False)
+
+    def _on_element_picked(self, *_):
+        self._fill_edges(None)
+        self._on_elem_changed()
+
+    def _on_range_toggled(self):
+        self._populate_elements()
+        self._on_elem_changed()
+        self._update_range_hint()
+
+    def _update_range_hint(self):
+        if self._data is None:
+            return
+        rng = self._data_range_eV()
+        if self._chk_range.isChecked() and rng and self._combo_elem.count() == 0:
+            self._lbl_info.setText(
+                f'<span style="color:#ffb74d">No K or L edge lies inside the data range '
+                f'{rng[0] / 1000:.4f}–{rng[1] / 1000:.4f} keV. Untick "only edges inside the data '
+                f'range" to choose an element anyway.</span>')
+
+    def select_edge(self, Z: int, shell: str):
+        """Select an edge (the element list is widened to include it if necessary)."""
         self._populate_elements(select=(Z, shell))
+        i = self._combo_elem.findData(Z)
+        if i >= 0:
+            self._combo_elem.blockSignals(True)
+            self._combo_elem.setCurrentIndex(i)
+            self._combo_elem.blockSignals(False)
+            self._fill_edges(shell)
         self._on_elem_changed()
 
     def selected_edge(self) -> tuple[int, str] | None:
@@ -277,13 +350,28 @@ class KKPanel(QWidget):
         self._update_buttons()
         self._compute()
 
+    def measured(self):
+        """(E_eV with the ΔE shift applied, μ) of the loaded scan, or None."""
+        if self._data is None:
+            return None
+        try:
+            E, mu = self._energy_mu()
+        except Exception:
+            return None
+        m = np.isfinite(E) & np.isfinite(mu)
+        o = np.argsort(E[m])
+        return E[m][o] + self._spin_dE.value(), mu[m][o]
+
     def current_result(self):
         return self._result
 
     # ── helpers ───────────────────────────────────────────────────────────────
     def _elem(self) -> dict | None:
-        i = self._combo_elem.currentIndex()
-        return self._elements[i] if 0 <= i < len(self._elements) else None
+        Z, sh = self._combo_elem.currentData(), self._combo_edge.currentData()
+        if Z is None or sh is None:
+            return None
+        e = next((x for x in getattr(self, '_cand', []) if x['Z'] == Z and x['shell'] == sh), None)
+        return {'Z': int(Z), 'shell': sh, 'label': e['label'] if e else f'Z{Z}'}
 
     def _sig_key(self) -> str:
         return _SIGNALS[self._combo_sig.currentIndex()][1]
@@ -362,9 +450,11 @@ class KKPanel(QWidget):
             self._combo_sig.setCurrentIndex(2)            # μ as is
         self._guess_units()
         self._update_file_label()
+        self._populate_elements()                       # edges inside the new data range
         self._auto_windows()
         self._update_buttons()
         self._compute()
+        self._update_range_hint()
 
     def _guess_units(self):
         """Energy values below 200 are taken to be keV (beamline files often are)."""
@@ -379,6 +469,7 @@ class KKPanel(QWidget):
     def _on_energy_col_changed(self, *_):
         self._guess_units()
         self._update_file_label()
+        self._populate_elements()
         self._auto_windows()
         self._schedule()
 
@@ -395,6 +486,7 @@ class KKPanel(QWidget):
 
     def _on_units_changed(self, *_):
         self._update_file_label()
+        self._populate_elements()
         self._auto_windows()
         self._schedule()
 
@@ -445,7 +537,8 @@ class KKPanel(QWidget):
         e = self._elem()
         self._result = None
         if self._data is None or e is None:
-            self._finish_compute(None, 'Load a μ(E) file to begin.')
+            self._finish_compute(None, 'Load a μ(E) file to begin.' if self._data is None
+                                 else 'Choose an element and edge.')
             return
         try:
             E, mu = self._energy_mu()

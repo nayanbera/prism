@@ -91,6 +91,11 @@ class FPrimeTab(QWidget):
         mid.addLayout(bar)
 
         plots = QHBoxLayout()
+        self._pw_mu = pg.PlotWidget(title='measured scan  (as loaded)')
+        self._pw_mu.setLabel('bottom', 'E (keV)')
+        self._pw_mu.setLabel('left', 'signal')
+        self._pw_mu.showGrid(x=True, y=True, alpha=0.2)
+        plots.addWidget(self._pw_mu)
         self._pw_fp = pg.PlotWidget(title="f'(E)  (e)")
         self._pw_fpp = pg.PlotWidget(title="f''(E)  (e)")
         for pw, yl in ((self._pw_fp, "f' (e)"), (self._pw_fpp, "f'' (e)")):
@@ -105,7 +110,8 @@ class FPrimeTab(QWidget):
         note = QLabel('Green bands: normalisation windows, where the measured f″ is scaled to the table.')
         note.setStyleSheet('font-size: 10px; color: #888888;')
         mid.addWidget(note)
-        self._ch = [add_crosshair(self._pw_fp, x_fmt='.4f', y_fmt='.3f', label=self._coord),
+        self._ch = [add_crosshair(self._pw_mu, x_fmt='.4f', y_fmt='.4g', label=self._coord),
+                    add_crosshair(self._pw_fp, x_fmt='.4f', y_fmt='.3f', label=self._coord),
                     add_crosshair(self._pw_fpp, x_fmt='.4f', y_fmt='.3f', label=self._coord)]
         outer.addLayout(mid, 1)
 
@@ -119,6 +125,7 @@ class FPrimeTab(QWidget):
         outer.addWidget(scroll)
         self.panel.result_changed.connect(self._on_result)
         self.panel._combo_elem.currentIndexChanged.connect(lambda *_: self.refresh_db())
+        self.panel._combo_edge.currentIndexChanged.connect(lambda *_: self.refresh_db())
 
     # ── Data-tab interface ────────────────────────────────────────────────────
     def request(self, slot: int, Z: int, shell: str, label: str = ''):
@@ -179,9 +186,30 @@ class FPrimeTab(QWidget):
                         self._items.append((pw, r))
             except Exception:
                 pass
+        self._draw_measured()
         self._pw_fp.enableAutoRange()
         self._pw_fpp.enableAutoRange()
         self._update_buttons()
+
+    def _draw_measured(self):
+        """The loaded scan itself (always shown, also when no calculation is possible), with the
+        selected edge marked."""
+        pw = self._pw_mu
+        pw.clear()
+        m = self.panel.measured()
+        if m is None:
+            return
+        E, mu = m
+        pw.plot(E / 1000, mu, pen=pg.mkPen('#FFA726', width=1.5), symbol='o', symbolSize=3,
+                symbolBrush='#FFA726', symbolPen=None)
+        e = self.panel._elem()
+        if e is not None:
+            ed = kk.edge_energy_eV(e['Z'], e['shell'])
+            if ed > 0:
+                pw.addItem(pg.InfiniteLine(ed / 1000, angle=90, label=f"{e['label']} {e['shell']}",
+                                           labelOpts={'position': 0.92, 'color': '#888888'},
+                                           pen=pg.mkPen('#888888', style=Qt.PenStyle.DashLine)))
+        pw.enableAutoRange()
 
     # ── target bar / buttons ──────────────────────────────────────────────────
     def _update_target_bar(self):
