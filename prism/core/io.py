@@ -166,6 +166,17 @@ def _parse_time_from_header(lines) -> float | None:
     return None
 
 
+def _require_points(mask, I, name):
+    """Raise a clear error when no point survives the q>0, I>0, sigma>0 filter."""
+    if mask.any():
+        return
+    I = np.asarray(I, dtype=float)
+    fin = I[np.isfinite(I)]
+    why = (f'all {fin.size} intensities are <= 0 (range {fin.min():.3g} to {fin.max():.3g}; '
+           'log-scale analysis needs positive I)') if fin.size else 'no finite intensities'
+    raise ValueError(f'{name}: no usable points - {why}')
+
+
 def load_txt(path: str | Path, energy: float | None = None) -> dict:
     """
     Load a 3-column (q, I, σI) text file.
@@ -190,6 +201,7 @@ def load_txt(path: str | Path, energy: float | None = None) -> dict:
 
     # Trim non-positive q or I
     mask = (q > 0) & (I > 0) & (si > 0)
+    _require_points(mask, I, path.name)
     return apply_calibration(
         dict(q=q[mask], I=I[mask], sigma=si[mask],
              energy=energy, path=str(path), time=_parse_time_from_header(lines)),
@@ -234,6 +246,7 @@ def load_nxcansas(path: str | Path, energy: float | None = None) -> dict:
         meta = _find_meta_h5(f)
 
     mask = (q > 0) & (I > 0) & (si > 0)
+    _require_points(mask, I, path.name)
     return apply_calibration(dict(q=q[mask], I=I[mask], sigma=si[mask],
                                   energy=energy, path=str(path)), meta)
 
