@@ -7,12 +7,14 @@ always shown.  Field names are user-settable and remembered.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QSettings, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -59,6 +61,13 @@ class XRFTab(QWidget):
         self._lbl_folder.setWordWrap(True)
         row.addWidget(self._lbl_folder, 1)
         gl.addLayout(row)
+        self._lst_files = QListWidget()
+        self._lst_files.setMinimumHeight(110)
+        self._lst_files.setMaximumHeight(170)
+        self._lst_files.setStyleSheet('font-size: 11px;')
+        self._lst_files.setToolTip('Choose the file whose spectrum is shown (first row = sum of '
+                                   'all files). You can also click a point in the ROI plot.')
+        gl.addWidget(self._lst_files)
         pl.addWidget(g)
 
         # energy source
@@ -189,6 +198,7 @@ class XRFTab(QWidget):
         self._pw_roi = pg.PlotWidget()
         self._pw_roi.setLabel('bottom', 'Energy (keV)')
         self._pw_roi.showGrid(x=True, y=True, alpha=0.2)
+        self._pw_roi.scene().sigMouseClicked.connect(self._on_roi_click)
         self._pw_roi.addLegend(offset=(10, 10))
         self._coord = QLabel('')
         self._coord.setStyleSheet('font-size: 11px; color: #666666;')
@@ -215,6 +225,9 @@ class XRFTab(QWidget):
             w.valueChanged.connect(self._refresh)
         for w in (self._sp_gain, self._sp_off, self._sp_pt):
             w.valueChanged.connect(self._draw_spectrum)
+        self._sp_pt.valueChanged.connect(self._sync_list)
+        self._sp_pt.valueChanged.connect(self._draw_roi_plot)
+        self._lst_files.currentRowChanged.connect(self._sp_pt.setValue)
         for w in (self._chk_sx, self._chk_sy):
             w.toggled.connect(self._draw_spectrum)
         for w in (self._chk_rx, self._chk_ry):
@@ -478,8 +491,43 @@ class XRFTab(QWidget):
         self._cmb_send.addItems(list(series))
         i = self._cmb_send.findText(cur)
         self._cmb_send.setCurrentIndex(max(i, 0))
+        self._fill_file_list(E)
         self._draw_spectrum()
         self._draw_roi_plot()
+
+    # ── file selection ────────────────────────────────────────────────────────
+    def _fill_file_list(self, E):
+        cur = self._sp_pt.value()
+        self._lst_files.blockSignals(True)
+        self._lst_files.clear()
+        self._lst_files.addItem('Σ  sum of all files')
+        for p, e in zip(self._points, E):
+            es = f'{e:.4f} keV' if np.isfinite(e) else 'no energy'
+            self._lst_files.addItem(f'{p.number:>4}   {es}   {Path(p.path).name}')
+        self._lst_files.setCurrentRow(min(cur, len(self._points)))
+        self._lst_files.blockSignals(False)
+
+    def _sync_list(self, k):
+        if self._lst_files.currentRow() != k:
+            self._lst_files.blockSignals(True)
+            self._lst_files.setCurrentRow(k)
+            self._lst_files.blockSignals(False)
+
+    def _on_roi_click(self, ev):
+        """Click in the ROI plot -> show the spectrum of the nearest point."""
+        if not self._result or ev.button() != Qt.MouseButton.LeftButton:
+            return
+        vb = self._pw_roi.plotItem.vb
+        pos = ev.scenePos()
+        if not vb.sceneBoundingRect().contains(pos):
+            return
+        x = vb.mapSceneToView(pos).x()
+        if self._chk_rx.isChecked():
+            x = 10 ** x
+        E = self._result['E']
+        ok = np.where(np.isfinite(E))[0]
+        if ok.size:
+            self._sp_pt.setValue(int(ok[np.argmin(np.abs(E[ok] - x))]) + 1)
 
     # ── plots ─────────────────────────────────────────────────────────────────
     def _draw_spectrum(self, *_):
@@ -493,6 +541,14 @@ class XRFTab(QWidget):
             return
         k = self._sp_pt.value()
         s = self._sum_spectrum() if k == 0 else self._points[k - 1].spectrum
+        if k == 0:
+            pw.setTitle(f'Sum of all {len(self._points)} files')
+        else:
+            p = self._points[k - 1]
+            e = self._result['E'][k - 1] if self._result else np.nan
+            src = self._result['sources'][k - 1] if self._result else ''
+            es = f'{e:.4f} keV ({src})' if np.isfinite(e) else 'energy unknown'
+            pw.setTitle(f'{Path(p.path).name}  —  file {p.number}, {es}')
         g, o = self._gain()
         x = np.arange(len(s)) * g + o
         pw.setLabel('bottom', 'Energy (keV)' if self._sp_gain.value() > 0 else 'channel')
@@ -528,6 +584,11 @@ class XRFTab(QWidget):
                         symbolSize=4, symbolBrush=_COLORS[i % 6], name=name)
         pw.setLabel('left', self._norm_text)
         pw.setLogMode(x=self._chk_rx.isChecked(), y=self._chk_ry.isChecked())
+        k = self._sp_pt.value()
+        if k and np.isfinite(E[k - 1]):
+            x = np.log10(E[k - 1]) if self._chk_rx.isChecked() and E[k - 1] > 0 else E[k - 1]
+            pw.addItem(pg.InfiniteLine(pos=float(x), angle=90,
+                                       pen=pg.mkPen('#555555', style=Qt.PenStyle.DashLine)))
 
     # ── output ────────────────────────────────────────────────────────────────
     def result(self) -> dict | None:

@@ -124,3 +124,21 @@ def test_log_scales_and_roi_region_roundtrip(tab, tmp_path):
     assert (tab._rois[0]['lo'], tab._rois[0]['hi']) == (10, 13)     # and converted back unchanged
     tab._chk_sx.setChecked(False)
     assert np.allclose(tab._regions[0].getRegion(), [10, 13])
+
+
+def test_file_list_selects_spectrum_and_shows_name(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    n = len(tab._points)
+    assert tab._lst_files.count() == n + 1                     # sum row + one per file
+    assert 'sum' in tab._lst_files.item(0).text().lower()
+    assert tab._pw_spec.plotItem.titleLabel.text.startswith('Sum of all')
+    tab._lst_files.setCurrentRow(2)                            # choose the 2nd file
+    assert tab._sp_pt.value() == 2
+    name = tab._points[1].path.split('/')[-1]
+    assert name in tab._lst_files.item(2).text()
+    assert name in tab._pw_spec.plotItem.titleLabel.text
+    assert 'keV' in tab._pw_spec.plotItem.titleLabel.text
+    tab._sp_pt.setValue(3)                                     # spinbox drives the list too
+    assert tab._lst_files.currentRow() == 3
