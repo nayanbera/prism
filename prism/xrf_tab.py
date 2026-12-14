@@ -12,8 +12,9 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -32,7 +33,9 @@ class XRFTab(QWidget):
         super().__init__(parent)
         self._qs = settings or QSettings('prism', 'xrf_tab')
         self._folder = ''
-        self._points: list[X.MCAPoint] = []
+        self._points: list[X.MCAPoint] = []      # files in use (after removals)
+        self._all_points: list[X.MCAPoint] = []  # everything read from the folder
+        self._removed: set[int] = set()          # file numbers excluded by the user
         self._record: dict | None = None
         self._record_path = ''
         self._rois: list[dict] = []          # {'name','lo','hi'} in channels
@@ -62,12 +65,31 @@ class XRFTab(QWidget):
         row.addWidget(self._lbl_folder, 1)
         gl.addLayout(row)
         self._lst_files = QListWidget()
-        self._lst_files.setMinimumHeight(110)
-        self._lst_files.setMaximumHeight(170)
+        self._lst_files.setMinimumHeight(150)
+        self._lst_files.setMaximumHeight(320)
+        self._lst_files.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self._lst_files.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._lst_files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._lst_files.setStyleSheet('font-size: 11px;')
         self._lst_files.setToolTip('Choose the file whose spectrum is shown (first row = sum of '
                                    'all files). You can also click a point in the ROI plot.')
         gl.addWidget(self._lst_files)
+        rr = QHBoxLayout()
+        self._btn_rm = QPushButton('Remove selected')
+        self._btn_rm.setToolTip('Exclude the selected files (Ctrl/Shift-click for several, or Delete) '
+                                'from the ROI series, CSV and send-to-Data. Nothing is deleted on disk.')
+        self._btn_rm.clicked.connect(self._remove_selected)
+        self._btn_restore = QPushButton('Restore all')
+        self._btn_restore.clicked.connect(self._restore_removed)
+        self._lbl_removed = QLabel('')
+        self._lbl_removed.setStyleSheet('font-size: 11px; color: #b36b00;')
+        rr.addWidget(self._btn_rm)
+        rr.addWidget(self._btn_restore)
+        rr.addWidget(self._lbl_removed, 1)
+        gl.addLayout(rr)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self._lst_files,
+                  activated=self._remove_selected,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         pl.addWidget(g)
 
         # energy source
@@ -322,7 +344,8 @@ class XRFTab(QWidget):
                     QApplication.processEvents()
         finally:
             QApplication.restoreOverrideCursor()
-        self._folder, self._points = str(folder), pts
+        self._folder, self._all_points, self._points = str(folder), pts, list(pts)
+        self._removed = set()
         self._record, self._record_path = None, ''
         rec = record or X.find_scan_record(folder)
         if rec:
@@ -331,6 +354,7 @@ class XRFTab(QWidget):
             self._lbl_rec.setText('none found (use Browse…)')
         self._lbl_folder.setText(f'{folder}\n{len(pts)} files, {len(pts[0].spectrum)} channels')
         self._sp_pt.setRange(0, len(pts))
+        self._lbl_removed.setText('')
         self._set_enabled()
         self._fill_monitor_combo()
         if not self._rois:
@@ -365,8 +389,9 @@ class XRFTab(QWidget):
 
     def _set_enabled(self):
         on = bool(self._points)
-        for w in (self._btn_send, self._btn_csv):
+        for w in (self._btn_send, self._btn_csv, self._btn_rm):
             w.setEnabled(on)
+        self._btn_restore.setEnabled(bool(self._removed))
 
     # ── ROIs ──────────────────────────────────────────────────────────────────
     def _calib(self):
@@ -546,6 +571,37 @@ class XRFTab(QWidget):
             self._lst_files.blockSignals(True)
             self._lst_files.setCurrentRow(k)
             self._lst_files.blockSignals(False)
+
+    def _remove_selected(self):
+        rows = {i.row() for i in self._lst_files.selectedIndexes() if i.row() > 0}   # row 0 = sum
+        if not rows or not self._points:
+            return
+        gone = {self._points[r - 1].number for r in rows}
+        if len(gone) >= len(self._points):
+            QMessageBox.information(self, 'Remove files', 'At least one file must remain.')
+            return
+        self._removed |= gone
+        self._apply_removed()
+
+    def _restore_removed(self):
+        if self._removed:
+            self._removed = set()
+            self._apply_removed()
+
+    def _apply_removed(self):
+        k = self._sp_pt.value()
+        keep = self._points[k - 1].number if 0 < k <= len(self._points) else None
+        self._points = [p for p in self._all_points if p.number not in self._removed]
+        nums = [p.number for p in self._points]
+        self._sp_pt.blockSignals(True)
+        self._sp_pt.setRange(0, len(self._points))
+        self._sp_pt.setValue(nums.index(keep) + 1 if keep in nums else 0)
+        self._sp_pt.blockSignals(False)
+        n = len(self._removed)
+        self._lbl_removed.setText(f'{n} removed: ' + ', '.join(map(str, sorted(self._removed)[:8]))
+                                  + ('…' if n > 8 else '') if n else '')
+        self._btn_restore.setEnabled(bool(n))
+        self._refresh()
 
     def _on_roi_click(self, ev):
         """Click in the ROI plot -> show the spectrum of the nearest point."""

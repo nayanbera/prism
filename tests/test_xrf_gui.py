@@ -164,3 +164,26 @@ def test_spectrum_axis_uses_hdf5_calibration(tab, tmp_path):
     tab._sp_gain.setValue(0.0)
     tab._ed_calslope.setText('nope')                           # unknown field -> channels
     assert tab._calib()[2].startswith('none')
+
+
+def test_remove_and_restore_files(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    n = len(tab._points)
+    E0 = tab.result()['E'].copy()
+    assert tab._lst_files.verticalScrollBarPolicy().name == 'ScrollBarAlwaysOn'
+    tab._lst_files.item(2).setSelected(True)                   # second file
+    gone = tab._points[1].number
+    tab._remove_selected()
+    assert len(tab._points) == n - 1 and gone not in [p.number for p in tab._points]
+    assert tab._lst_files.count() == n                         # sum row + n-1 files
+    assert len(tab.result()['E']) == n - 1
+    assert np.allclose(tab.result()['E'], np.delete(E0, 1))    # energies stay with their files
+    assert str(gone) in tab._lbl_removed.text()
+    tab._restore_removed()
+    assert len(tab._points) == n and np.allclose(tab.result()['E'], E0)
+    assert tab._lbl_removed.text() == ''
+    tab._lst_files.item(0).setSelected(True)                   # the sum row is not removable
+    tab._remove_selected()
+    assert len(tab._points) == n
