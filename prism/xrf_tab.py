@@ -16,7 +16,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
-    QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+    QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -48,6 +48,7 @@ class XRFTab(QWidget):
     # ── UI ────────────────────────────────────────────────────────────────────
     def _build_ui(self):
         outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
         panel = QWidget()
         pl = QVBoxLayout(panel)
 
@@ -214,11 +215,12 @@ class XRFTab(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(panel)
-        sc.setFixedWidth(400)
-        outer.addWidget(sc)
+        sc.setMinimumWidth(260)
 
         # right: status + plots
-        right = QVBoxLayout()
+        right_w = QWidget()
+        right = QVBoxLayout(right_w)
+        right.setContentsMargins(0, 0, 0, 0)
         self._lbl_status = QLabel('Open a folder of Dante .h5 files.')
         self._lbl_status.setWordWrap(True)
         self._lbl_status.setTextFormat(Qt.TextFormat.RichText)
@@ -238,12 +240,31 @@ class XRFTab(QWidget):
         self._chk_sx, self._chk_sy = QCheckBox('log x'), QCheckBox('log y')
         self._chk_rx, self._chk_ry = QCheckBox('log x'), QCheckBox('log y')
         self._chk_sy.setChecked(True)                      # spectra: log counts by default
-        right.addLayout(self._scale_row('Spectrum', self._chk_sx, self._chk_sy))
-        right.addWidget(self._pw_spec, 1)
-        right.addLayout(self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry))
-        right.addWidget(self._pw_roi, 1)
+        self._plots_split = QSplitter(Qt.Orientation.Vertical)     # drag the handle between plots
+        for row, pw in ((self._scale_row('Spectrum', self._chk_sx, self._chk_sy), self._pw_spec),
+                        (self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry), self._pw_roi)):
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.addLayout(row)
+            bl.addWidget(pw, 1)
+            self._plots_split.addWidget(box)
+        self._plots_split.setChildrenCollapsible(False)
+        self._plots_split.setStretchFactor(0, 1)
+        self._plots_split.setStretchFactor(1, 1)
+        right.addWidget(self._plots_split, 1)
         right.addWidget(self._coord)
-        outer.addLayout(right, 1)
+
+        self._split = QSplitter(Qt.Orientation.Horizontal)        # drag the handle to resize the left panel
+        self._split.addWidget(sc)
+        self._split.addWidget(right_w)
+        self._split.setChildrenCollapsible(False)
+        self._split.setStretchFactor(0, 0)
+        self._split.setStretchFactor(1, 1)
+        self._split.setSizes([420, 1000])
+        self._split.splitterMoved.connect(lambda *_: self._save_settings())
+        self._plots_split.splitterMoved.connect(lambda *_: self._save_settings())
+        outer.addWidget(self._split)
 
         # recompute triggers
         for w in (self._ed_h5key, self._ed_reckey, self._ed_icr, self._ed_ocr, self._ed_live):
@@ -305,6 +326,13 @@ class XRFTab(QWidget):
         u = self._qs.value('unit')
         if u is not None:
             self._cmb_unit.setCurrentIndex(int(u))
+        for key, sp in (('split_h', self._split), ('split_v', self._plots_split)):
+            try:
+                sz = [int(x) for x in self._qs.value(key)]
+                if len(sz) == 2 and all(x > 0 for x in sz):
+                    sp.setSizes(sz)
+            except (TypeError, ValueError):
+                pass
         cu = self._qs.value('calunit')
         if cu is not None:
             self._cmb_calunit.setCurrentIndex(int(cu))
@@ -318,6 +346,8 @@ class XRFTab(QWidget):
             self._qs.setValue(k, getattr(self, f'_ed_{k}').text())
         self._qs.setValue('unit', self._cmb_unit.currentIndex())
         self._qs.setValue('calunit', self._cmb_calunit.currentIndex())
+        self._qs.setValue('split_h', self._split.sizes())
+        self._qs.setValue('split_v', self._plots_split.sizes())
         for k in ('sx', 'sy', 'rx', 'ry'):
             self._qs.setValue(f'log_{k}', int(getattr(self, f'_chk_{k}').isChecked()))
 

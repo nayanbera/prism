@@ -208,3 +208,22 @@ def test_roi_table_edit_in_channels_or_keV(tab, tmp_path):
     assert tab._rois[0]['lo'] == 20 and tab._table.item(0, 1).text() == '20'
     tab._table.item(0, 4).setText('0.1')                       # high below low -> swapped
     assert (tab._rois[0]['lo'], tab._rois[0]['hi']) == (10, 20)
+
+
+def test_panels_resizable_and_remembered(app, tmp_path):
+    from PyQt6.QtWidgets import QSplitter
+    from prism.xrf_tab import XRFTab
+    ini = str(tmp_path / 's.ini')
+    t = XRFTab(settings=QSettings(ini, QSettings.Format.IniFormat))
+    t.resize(1600, 900)
+    t.show()
+    assert isinstance(t._split, QSplitter) and isinstance(t._plots_split, QSplitter)
+    t._split.setSizes([600, 1000])
+    t._plots_split.setSizes([200, 600])
+    t._split.splitterMoved.emit(600, 1)
+    t._plots_split.splitterMoved.emit(200, 1)
+    assert t._split.sizes()[0] > 500 and t._plots_split.sizes()[1] > t._plots_split.sizes()[0]
+    t2 = XRFTab(settings=QSettings(ini, QSettings.Format.IniFormat))
+    t2.resize(1600, 900)
+    t2.show()
+    assert t2._split.sizes()[0] > 500
