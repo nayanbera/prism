@@ -56,6 +56,7 @@ class MainWindow(QMainWindow):
         self._fp_tab.revert_requested.connect(self._on_kk_revert)
         self._fp_tab.done.connect(lambda: self._tabs.setCurrentWidget(self._data_tab))
         self._xrf_tab.send_xrf.connect(self._on_xrf_from_mca)
+        self._xrf_tab.send_fprime.connect(self._on_xrf_to_fprime)
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._decomp_tab.variants_done.connect(self._export_tab.set_variants)
@@ -104,6 +105,13 @@ class MainWindow(QMainWindow):
         self._data_tab.set_xrf(xrf)
         self._tabs.setCurrentWidget(self._data_tab)
         self._status.showMessage('XRF from MCA ROI set as the fluorescence shape (Data tab)', 5000)
+
+    def _on_xrf_to_fprime(self, xrf: dict):
+        data = np.column_stack([xrf['E'], xrf['y']])           # keV, fluorescence yield ~ mu(E)
+        self._fp_tab.panel.load_array(data, ['Energy (keV)', 'MCA ROI'], xrf['label'])
+        self._tabs.setCurrentWidget(self._fp_tab)
+        self._status.showMessage('XRF ROI loaded as the absorption scan in the f′/f″ tab; choose '
+                                 'the element/edge there', 6000)
 
     def _on_tab_changed(self, _idx: int):
         # left the f'/f'' tab without applying: tell the Data tab what is really in use

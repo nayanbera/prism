@@ -227,3 +227,21 @@ def test_panels_resizable_and_remembered(app, tmp_path):
     t2.resize(1600, 900)
     t2.show()
     assert t2._split.sizes()[0] > 500
+
+
+def test_send_to_fprime_tab(app, tmp_path, monkeypatch):
+    monkeypatch.setenv('PRISM_DB_DIR', str(tmp_path / 'db'))
+    from prism.main_window import MainWindow
+    w = MainWindow()
+    w._xrf_tab._qs = QSettings(str(tmp_path / 'x.ini'), QSettings.Format.IniFormat)
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    w._xrf_tab.load_folder(str(d))
+    w._xrf_tab._btn_fp.click()
+    pn = w._fp_tab.panel
+    assert w._tabs.currentWidget() is w._fp_tab
+    assert pn._data.shape == (4, 2)
+    E, _ = pn._energy_mu()                                     # panel works in eV
+    assert np.allclose(E, w._xrf_tab.result()['E'] * 1000) and np.all(np.diff(E) > 0)
+    assert pn._combo_units.currentText() == 'keV'
+    assert 'scan record' in pn._path

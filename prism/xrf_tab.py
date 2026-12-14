@@ -28,6 +28,7 @@ _COLORS = ['#d62728', '#1f77b4', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b']
 
 class XRFTab(QWidget):
     send_xrf = pyqtSignal(dict)          # {'E', 'y', 'i0', 'label'} -> Data tab fluorescence
+    send_fprime = pyqtSignal(dict)       # same payload -> f'/f'' calculation tab (as mu(E))
 
     def __init__(self, parent=None, settings: QSettings | None = None):
         super().__init__(parent)
@@ -206,6 +207,11 @@ class XRFTab(QWidget):
         rr.addWidget(self._cmb_send, 1)
         rr.addWidget(self._btn_send)
         gl.addLayout(rr)
+        self._btn_fp = QPushButton("Use as absorption scan in f′/f″ tab")
+        self._btn_fp.setToolTip('Send the chosen ROI vs energy (fluorescence-yield μ(E)) to tab 7, '
+                                'where the Kramers–Kronig f′/f″ is calculated.')
+        self._btn_fp.clicked.connect(self._send_fprime)
+        gl.addWidget(self._btn_fp)
         self._btn_csv = QPushButton('Export table (CSV)…')
         self._btn_csv.clicked.connect(self._export)
         gl.addWidget(self._btn_csv)
@@ -419,7 +425,7 @@ class XRFTab(QWidget):
 
     def _set_enabled(self):
         on = bool(self._points)
-        for w in (self._btn_send, self._btn_csv, self._btn_rm):
+        for w in (self._btn_send, self._btn_fp, self._btn_csv, self._btn_rm):
             w.setEnabled(on)
         self._btn_restore.setEnabled(bool(self._removed))
 
@@ -731,19 +737,31 @@ class XRFTab(QWidget):
         """{'E', 'sources', 'series': {name: (y, sigma)}, ...} of the current settings."""
         return self._result
 
-    def _send(self):
+    def _payload(self):
+        """{'E','y','i0','label'} of the chosen ROI (finite points, sorted by energy) or None."""
         name = self._cmb_send.currentText()
         if not self._result or name not in self._result['series']:
-            return
+            return None
         E = self._result['E']
         y, _ = self._result['series'][name]
         m = np.isfinite(E) & np.isfinite(y)
         if m.sum() < 3:
             QMessageBox.warning(self, 'XRF', 'Fewer than 3 valid points with an energy.')
-            return
-        self.send_xrf.emit(dict(E=E[m], y=y[m], i0=None,
-                                label=f'MCA {name} ({self._folder.split("/")[-2] if "/" in self._folder else ""}; '
-                                      f'E: {self._result["source_line"]})'))
+            return None
+        o = np.argsort(E[m])
+        return dict(E=E[m][o], y=y[m][o], i0=None,
+                    label=f'MCA {name} ({self._folder.split("/")[-2] if "/" in self._folder else ""}; '
+                          f'E: {self._result["source_line"]})')
+
+    def _send(self):
+        pl = self._payload()
+        if pl:
+            self.send_xrf.emit(pl)
+
+    def _send_fprime(self):
+        pl = self._payload()
+        if pl:
+            self.send_fprime.emit(pl)
 
     def _export(self):
         if not self._result:
