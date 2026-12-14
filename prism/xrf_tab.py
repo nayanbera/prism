@@ -175,10 +175,10 @@ class XRFTab(QWidget):
         pl.addWidget(g)
 
         # ROIs
-        g = QGroupBox('ROIs (drag on the spectrum, or edit channels)')
+        g = QGroupBox('ROIs (drag on the spectrum, or edit channels / keV)')
         gl = QVBoxLayout(g)
-        self._table = QTableWidget(0, 3)
-        self._table.setHorizontalHeaderLabels(['Name', 'Low ch', 'High ch'])
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(['Name', 'Low ch', 'High ch', 'Low keV', 'High keV'])
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._table.setMaximumHeight(150)
         self._table.itemChanged.connect(self._on_table_edited)
@@ -444,22 +444,40 @@ class XRFTab(QWidget):
     def _sync_table(self):
         self._updating = True
         self._table.setRowCount(len(self._rois))
+        g, o, _ = self._calib()
+        cal = g != 1.0 or o != 0.0                # keV columns only make sense when calibrated
         for i, r in enumerate(self._rois):
-            for j, v in enumerate((r['name'], r['lo'], r['hi'])):
+            vals = (r['name'], r['lo'], r['hi'],
+                    f"{r['lo'] * g + o:.4f}" if cal else '—',
+                    f"{r['hi'] * g + o:.4f}" if cal else '—')
+            for j, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
+                if j >= 3 and not cal:
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    it.setToolTip('No energy calibration: set it under "Spectrum axis".')
                 self._table.setItem(i, j, it)
         self._updating = False
 
-    def _on_table_edited(self, _it):
+    def _on_table_edited(self, it):
         if self._updating:
             return
-        for i, r in enumerate(self._rois):
+        g, o, _ = self._calib()
+        i, c = it.row(), it.column()
+        if i < len(self._rois):
+            r = self._rois[i]
             try:
-                r['name'] = self._table.item(i, 0).text() or r['name']
-                r['lo'] = int(float(self._table.item(i, 1).text()))
-                r['hi'] = int(float(self._table.item(i, 2).text()))
-            except (ValueError, AttributeError):
+                if c == 0:
+                    r['name'] = it.text() or r['name']
+                elif c in (1, 2):
+                    r['lo' if c == 1 else 'hi'] = int(float(it.text()))
+                elif c in (3, 4):                         # keV -> nearest channel
+                    r['lo' if c == 3 else 'hi'] = int(round((float(it.text()) - o) / g))
+            except ValueError:
                 pass
+        for r in self._rois:                              # keep lo <= hi, within the spectrum
+            if r['lo'] > r['hi']:
+                r['lo'], r['hi'] = r['hi'], r['lo']
+        self._sync_table()                                # both units follow the edit
         self._draw_spectrum()
         self._refresh()
 
@@ -472,10 +490,7 @@ class XRFTab(QWidget):
             a, b = 10.0 ** a, 10.0 ** b
         self._rois[i]['lo'] = int(round((a - o) / g))
         self._rois[i]['hi'] = int(round((b - o) / g))
-        self._updating = True
-        self._table.item(i, 1).setText(str(self._rois[i]['lo']))
-        self._table.item(i, 2).setText(str(self._rois[i]['hi']))
-        self._updating = False
+        self._sync_table()
 
     # ── computation ───────────────────────────────────────────────────────────
     def _h5_keys(self):
@@ -551,6 +566,7 @@ class XRFTab(QWidget):
         i = self._cmb_send.findText(cur)
         self._cmb_send.setCurrentIndex(max(i, 0))
         self._fill_file_list(E)
+        self._sync_table()                                # keV columns follow the calibration
         self._draw_spectrum()
         self._draw_roi_plot()
 

@@ -7,7 +7,7 @@ import pytest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 pytest.importorskip('PyQt6')
 pytest.importorskip('h5py')
-from PyQt6.QtCore import QSettings  # noqa: E402
+from PyQt6.QtCore import QSettings, Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from test_xrf_mca import _record, _scan  # noqa: E402
@@ -187,3 +187,24 @@ def test_remove_and_restore_files(tab, tmp_path):
     tab._lst_files.item(0).setSelected(True)                   # the sum row is not removable
     tab._remove_selected()
     assert len(tab._points) == n
+
+
+def test_roi_table_edit_in_channels_or_keV(tab, tmp_path):
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    tab._rois[0].update(lo=10, hi=13)
+    tab._sync_table()
+    assert tab._table.item(0, 3).text() == '—'                 # no calibration yet
+    assert not tab._table.item(0, 3).flags() & Qt.ItemFlag.ItemIsEditable
+    for p in tab._points:
+        p.meta['XRF_MCA_CalSlope'] = 10.0                      # 10 eV/channel
+        p.meta['XRF_MCA_CalOffset'] = 0.0
+    tab._refresh()
+    assert tab._table.item(0, 3).text() == '0.1000' and tab._table.item(0, 4).text() == '0.1300'
+    tab._table.item(0, 2).setText('40')                        # high edge entered in channels
+    assert tab._rois[0]['hi'] == 40 and tab._table.item(0, 4).text() == '0.4000'
+    tab._table.item(0, 3).setText('0.2')                       # low edge entered in keV
+    assert tab._rois[0]['lo'] == 20 and tab._table.item(0, 1).text() == '20'
+    tab._table.item(0, 4).setText('0.1')                       # high below low -> swapped
+    assert (tab._rois[0]['lo'], tab._rois[0]['hi']) == (10, 20)
