@@ -47,6 +47,7 @@ def _spin(lo, hi, val, step, dec=1, suffix=' eV'):
 
 class KKPanel(QWidget):
     result_changed = pyqtSignal(object)          # KKResult or None
+    range_changed = pyqtSignal()                 # the energy range used for the calculation changed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -96,6 +97,22 @@ class KKPanel(QWidget):
         row.addWidget(self._btn_load)
         row.addWidget(self._lbl_file, 1)
         form.addRow(row)
+
+        rr = QHBoxLayout()
+        self._rng_lo = _spin(0.0, 500.0, 0.0, 0.01, 4, ' keV')
+        self._rng_hi = _spin(0.0, 500.0, 0.0, 0.01, 4, ' keV')
+        for w in (self._rng_lo, self._rng_hi):
+            w.setToolTip('Only data inside this energy range (after the ΔE shift) are used for the '
+                         'calculation. You can also drag the shaded band in the "measured scan" plot.')
+            w.valueChanged.connect(self._on_range_changed)
+        self._btn_full = QPushButton('Full')
+        self._btn_full.setToolTip('Use the whole scan.')
+        self._btn_full.clicked.connect(self._reset_range)
+        rr.addWidget(self._rng_lo, 1)
+        rr.addWidget(QLabel('to'))
+        rr.addWidget(self._rng_hi, 1)
+        rr.addWidget(self._btn_full)
+        form.addRow('Use data from', rr)
 
         self._combo_sig = QComboBox()
         for lbl, _ in _SIGNALS:
@@ -219,10 +236,10 @@ class KKPanel(QWidget):
         if self._data is None:
             return None
         try:
-            E, _ = self._energy_mu()
+            E, _ = self._energy_mu(masked=True)
         except Exception:
             return None
-        E = E[np.isfinite(E)]
+        E = E[np.isfinite(E)] + self._spin_dE.value()
         return (float(E.min()), float(E.max())) if E.size else None
 
     def _candidate_edges(self, keep=None) -> list[dict]:
@@ -321,6 +338,7 @@ class KKPanel(QWidget):
             'post': [self._post_lo.value(), self._post_hi.value()],
             'baseline': self._combo_base.currentIndex(), 'taper': self._spin_taper.value(),
             'smooth': self._spin_smooth.value(), 'zone': self._spin_zone.value(),
+            'range': list(self.range_keV()),
         }
 
     def set_state(self, st: dict):
@@ -346,6 +364,11 @@ class KKPanel(QWidget):
             w.blockSignals(True); w.setValue(v); w.blockSignals(False)
         self._on_signal_changed()
         self._update_file_label()
+        self._timer.stop()
+        for w, v in zip((self._rng_lo, self._rng_hi), st.get('range', (0.0, 0.0))):
+            w.blockSignals(True); w.setValue(float(v)); w.blockSignals(False)
+        if st.get('range') is None:
+            self._reset_range()
         self._timer.stop()
         self._update_buttons()
         self._compute()
@@ -404,7 +427,67 @@ class KKPanel(QWidget):
         self._btn_export.setEnabled(self._result is not None)
         self._btn_suggest.setEnabled(self._data is not None and self._elem() is not None)
 
-    def _energy_mu(self) -> tuple[np.ndarray, np.ndarray]:
+    # ── data range ────────────────────────────────────────────────────────────
+    def range_keV(self) -> tuple[float, float]:
+        return self._rng_lo.value(), self._rng_hi.value()
+
+    def _range_mask(self, E: np.ndarray) -> np.ndarray:
+        lo, hi = self.range_keV()
+        Es = (E + self._spin_dE.value()) / 1000.0
+        if hi <= lo:                                   # not initialised -> everything
+            return np.isfinite(Es)
+        return np.isfinite(Es) & (Es >= lo - 1e-9) & (Es <= hi + 1e-9)
+
+    def set_range(self, lo_keV: float, hi_keV: float):
+        """Use only data between lo and hi (keV, shifted energy axis)."""
+        for w, v in ((self._rng_lo, min(lo_keV, hi_keV)), (self._rng_hi, max(lo_keV, hi_keV))):
+            w.blockSignals(True)
+            w.setValue(round(float(v), 4))
+            w.blockSignals(False)
+        self._on_range_changed()
+
+    def _reset_range(self, *_):
+        """Range := the whole scan."""
+        if self._data is None:
+            return
+        try:
+            E, _ = self._energy_mu()
+        except Exception:
+            return
+        E = (E[np.isfinite(E)] + self._spin_dE.value()) / 1000.0
+        if E.size:
+            lo, hi = np.floor(E.min() * 1e4) / 1e4, np.ceil(E.max() * 1e4) / 1e4
+            self.set_range(lo, hi)
+
+    def _reset_range_quiet(self):
+        """Whole scan, without recomputing (the caller does that)."""
+        self._rng_lo.blockSignals(True); self._rng_hi.blockSignals(True)
+        self._rng_lo.setValue(0.0); self._rng_hi.setValue(0.0)
+        self._rng_lo.blockSignals(False); self._rng_hi.blockSignals(False)
+        try:
+            E, _ = self._energy_mu()
+        except Exception:
+            return
+        E = (E[np.isfinite(E)] + self._spin_dE.value()) / 1000.0
+        if E.size:
+            for w, v in ((self._rng_lo, np.floor(E.min() * 1e4) / 1e4),
+                         (self._rng_hi, np.ceil(E.max() * 1e4) / 1e4)):
+                w.blockSignals(True); w.setValue(float(v)); w.blockSignals(False)
+
+    def _on_range_changed(self, *_):
+        self._populate_elements()
+        self._auto_windows()
+        self._on_elem_changed()
+        self.range_changed.emit()
+
+    def _energy_mu(self, masked: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        E, mu = self._energy_mu_all()
+        if masked:
+            m = self._range_mask(E)
+            return E[m], mu[m]
+        return E, mu
+
+    def _energy_mu_all(self) -> tuple[np.ndarray, np.ndarray]:
         d = self._data
         ie, ia, ib = (self._combo_e.currentData(), self._combo_a.currentData(),
                       self._combo_b.currentData())
@@ -450,6 +533,7 @@ class KKPanel(QWidget):
             self._combo_sig.setCurrentIndex(2)            # μ as is
         self._guess_units()
         self._update_file_label()
+        self._reset_range_quiet()
         self._populate_elements()                       # edges inside the new data range
         self._auto_windows()
         self._update_buttons()
@@ -469,6 +553,7 @@ class KKPanel(QWidget):
     def _on_energy_col_changed(self, *_):
         self._guess_units()
         self._update_file_label()
+        self._reset_range_quiet()
         self._populate_elements()
         self._auto_windows()
         self._schedule()
@@ -486,6 +571,7 @@ class KKPanel(QWidget):
 
     def _on_units_changed(self, *_):
         self._update_file_label()
+        self._reset_range_quiet()
         self._populate_elements()
         self._auto_windows()
         self._schedule()
@@ -499,7 +585,7 @@ class KKPanel(QWidget):
         if self._data is None or e is None:
             return
         try:
-            E, mu = self._energy_mu()
+            E, mu = self._energy_mu(masked=True)
         except Exception:
             return
         edge = kk.edge_energy_eV(e['Z'], e.get('shell', ''))
@@ -518,7 +604,7 @@ class KKPanel(QWidget):
         if e is None or self._data is None:
             return
         try:
-            E, mu = self._energy_mu()
+            E, mu = self._energy_mu(masked=True)
             shift = kk.suggest_energy_shift(E, mu, e['Z'], e.get('shell', ''))
         except Exception as ex:
             self._lbl_info.setText(f'<span style="color:#e57373">Cannot suggest a shift: {ex}</span>')
@@ -541,7 +627,7 @@ class KKPanel(QWidget):
                                  else 'Choose an element and edge.')
             return
         try:
-            E, mu = self._energy_mu()
+            E, mu = self._energy_mu(masked=True)
             base = ('scale', 'offset', 'linear')[self._combo_base.currentIndex()]
             res = kk.estimate(
                 E, mu, e['Z'], e.get('shell', ''),
@@ -572,7 +658,10 @@ class KKPanel(QWidget):
         fp, fpp = res.evaluate(Ed)
         i = int(np.argmin(fp))
         lo, hi = res.usable_range_eV
+        nused = int(self._range_mask(self._energy_mu_all()[0]).sum())
         lines = [
+            f"data used: {nused} of {self._data.shape[0]} points "
+            f"({self._rng_lo.value():.4f}–{self._rng_hi.value():.4f} keV)",
             f"scale a = {res.scale:.4g},  offset = {res.offset:.4g}"
             + (f",  slope = {res.slope:.4g}" if res.baseline == 'linear' else ''),
             f"window misfit (rms): pre {res.rms_pre:.3f} e ({res.n_pre} pts),  "

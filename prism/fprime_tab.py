@@ -200,8 +200,20 @@ class FPrimeTab(QWidget):
         if m is None:
             return
         E, mu = m
-        pw.plot(E / 1000, mu, pen=pg.mkPen('#FFA726', width=1.5), symbol='o', symbolSize=3,
-                symbolBrush='#FFA726', symbolPen=None)
+        lo, hi = self.panel.range_keV()
+        used = (E / 1000 >= lo - 1e-9) & (E / 1000 <= hi + 1e-9) if hi > lo else np.ones(len(E), bool)
+        if (~used).any():                                   # excluded points, greyed
+            pw.plot(E[~used] / 1000, mu[~used], pen=None, symbol='o', symbolSize=3,
+                    symbolBrush='#999999', symbolPen=None)
+        pw.plot(E[used] / 1000, mu[used], pen=pg.mkPen('#FFA726', width=1.5), symbol='o',
+                symbolSize=3, symbolBrush='#FFA726', symbolPen=None)
+        if hi > lo:
+            reg = pg.LinearRegionItem(values=(lo, hi), brush=pg.mkBrush(66, 165, 245, 40))
+            reg.setToolTip('Energy range used for the calculation: drag the edges or the band.')
+            reg.sigRegionChangeFinished.connect(
+                lambda r=reg: self.panel.set_range(*r.getRegion()))
+            reg.setZValue(-5)
+            pw.addItem(reg)
         e = self.panel._elem()
         if e is not None:
             ed = kk.edge_energy_eV(e['Z'], e['shell'])

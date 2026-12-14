@@ -75,3 +75,50 @@ def test_state_roundtrip_still_works(app):
     b = KKPanel()
     b.set_state(st)
     assert b.selected_edge() == (79, 'L3')
+
+
+def test_range_limits_data_used(app):
+    from prism.fprime_tab import FPrimeTab
+    t = FPrimeTab()
+    p = t.panel
+    E = np.linspace(11.0, 13.0, 201)                           # keV, contains Au L3 (11.919)
+    mu = 1.0 + 4.0 / (1.0 + np.exp(-(E - 11.919) / 0.002)) * np.exp(-(E - 11.919) / 1.0)
+    p.load_array(np.column_stack([E, mu]), ['E', 'mu'], 'x')
+    assert p.range_keV() == (11.0, 13.0)
+    assert len(p._energy_mu(masked=True)[0]) == 201
+    p.select_edge(79, 'L3')
+    p.set_range(11.5, 12.5)
+    assert len(p._energy_mu(masked=True)[0]) == 101
+    p._compute()
+    assert 'data used: 101 of 201' in p._lbl_info.text()
+    lo, hi = p.current_result().nodes_eV[0], p.current_result().nodes_eV[-1]
+    assert lo >= 11500 - 1 and hi <= 12500 + 1                 # the calculation saw only the range
+    # the element list follows the range: an edge outside it disappears
+    p.set_range(12.2, 12.9)
+    assert 79 not in _elements(p)
+    p._btn_full.click()
+    assert p.range_keV() == (11.0, 13.0) and 79 in _elements(p)
+    # plot: band + greyed excluded points
+    p.set_range(11.5, 12.5)
+    p._compute()
+    assert len(t._pw_mu.listDataItems()) == 2
+    assert any(type(i).__name__ == 'LinearRegionItem' for i in t._pw_mu.getPlotItem().items)
+    # state keeps the range
+    st = p.get_state()
+    from prism.kk_panel import KKPanel
+    q = KKPanel()
+    q.set_state(st)
+    assert q.range_keV() == (11.5, 12.5)
+
+
+def test_dragging_the_band_sets_the_range(app):
+    from prism.fprime_tab import FPrimeTab
+    t = FPrimeTab()
+    p = t.panel
+    E = np.linspace(11.0, 13.0, 201)
+    p.load_array(np.column_stack([E, np.ones_like(E)]), ['E', 'mu'], 'x')
+    p._compute()
+    reg = next(i for i in t._pw_mu.getPlotItem().items if type(i).__name__ == 'LinearRegionItem')
+    reg.setRegion((11.4, 12.6))
+    reg.sigRegionChangeFinished.emit(reg)
+    assert p.range_keV() == (11.4, 12.6)
