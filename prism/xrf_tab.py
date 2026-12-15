@@ -254,15 +254,21 @@ class XRFTab(QWidget):
                                    'signal on the energy axis (uneven steps are handled).')
         self._sp_dsmooth = QSpinBox()
         self._sp_dsmooth.setRange(1, 101)
-        self._sp_dsmooth.setValue(5)
+        self._sp_dsmooth.setValue(1)
+        self._auto_smooth = True                           # value chosen by the mode, not the user
         self._sp_dsmooth.setPrefix('smooth ')
         self._sp_dsmooth.setSuffix(' pts')
-        self._sp_dsmooth.setToolTip('Savitzky–Golay smoothing (window in points, quadratic) applied '
-                                    'before differentiating; 1 = none. Noise grows quickly with the '
-                                    'derivative order.')
+        self._sp_dsmooth.setToolTip('Savitzky–Golay smoothing (window in points, quadratic); '
+                                    '1 = none. The unsmoothed data stay visible in grey for '
+                                    'comparison. For the signal it is only a display aid; for a '
+                                    'derivative it is applied before differentiating.')
+        self._chk_raw = QCheckBox('show unsmoothed')
+        self._chk_raw.setChecked(True)
+        self._chk_raw.setToolTip('Keep the unsmoothed data in the plot (grey) next to the '
+                                 'smoothed curve, to judge the smoothing.')
         for row, pw in ((self._scale_row('Spectrum', self._chk_sx, self._chk_sy), self._pw_spec),
                         (self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry,
-                                         self._cmb_deriv, self._sp_dsmooth), self._pw_roi)):
+                                         self._cmb_deriv, self._sp_dsmooth, self._chk_raw), self._pw_roi)):
             box = QWidget()
             bl = QVBoxLayout(box)
             bl.setContentsMargins(0, 0, 0, 0)
@@ -307,8 +313,9 @@ class XRFTab(QWidget):
             w.toggled.connect(self._draw_spectrum)
         for w in (self._chk_rx, self._chk_ry):
             w.toggled.connect(self._draw_roi_plot)
-        self._cmb_deriv.currentIndexChanged.connect(self._draw_roi_plot)
-        self._sp_dsmooth.valueChanged.connect(self._draw_roi_plot)
+        self._cmb_deriv.currentIndexChanged.connect(self._on_deriv_mode)
+        self._sp_dsmooth.valueChanged.connect(self._on_smooth_edited)
+        self._chk_raw.toggled.connect(self._draw_roi_plot)
         self._set_enabled()
 
     @staticmethod
@@ -728,6 +735,19 @@ class XRFTab(QWidget):
             pw.addItem(reg)
             self._regions.append(reg)
 
+    def _on_deriv_mode(self, *_):
+        """Derivatives are unusable unsmoothed: suggest 5 points, and drop that suggestion again
+        for the plain signal -- unless the user has chosen a value themselves."""
+        if self._auto_smooth:
+            self._sp_dsmooth.blockSignals(True)
+            self._sp_dsmooth.setValue(5 if self._cmb_deriv.currentIndex() > 0 else 1)
+            self._sp_dsmooth.blockSignals(False)
+        self._draw_roi_plot()
+
+    def _on_smooth_edited(self, *_):
+        self._auto_smooth = False
+        self._draw_roi_plot()
+
     def _draw_roi_plot(self):
         pw = self._pw_roi
         pw.clear()
@@ -738,19 +758,30 @@ class XRFTab(QWidget):
         E = self._result['E']
         ok = np.isfinite(E)
         order = self._cmb_deriv.currentIndex()
-        self._sp_dsmooth.setEnabled(order > 0)
         self._chk_ry.setEnabled(order == 0)               # derivatives change sign: linear y only
+        sm = self._sp_dsmooth.value()
+        smoothing = sm >= 5
+        self._chk_raw.setEnabled(smoothing)
         for i, (name, (y, s)) in enumerate(self._result['series'].items()):
             m = ok & np.isfinite(y)
             if not m.any():
                 continue
-            if order == 0:
-                xs, ys = E[m], y[m]
-            else:
-                xs, ys = X.derivative(E[m], y[m], order, self._sp_dsmooth.value())
+
+            def curve(smooth):
+                if order == 0:
+                    return X.smoothed(E[m], y[m], smooth)
+                return X.derivative(E[m], y[m], order, smooth)
+
+            if smoothing and self._chk_raw.isChecked():   # unsmoothed data behind the smoothed curve
+                xr, yr = curve(1)
+                if len(xr):
+                    pw.plot(xr, yr, pen=pg.mkPen('#bbbbbb', width=1), symbol='o', symbolSize=3,
+                            symbolBrush='#bbbbbb', symbolPen=None)
+            xs, ys = curve(sm)
             if len(xs):
-                pw.plot(xs, ys, pen=pg.mkPen(_COLORS[i % 6], width=1.5), symbol='o',
-                        symbolSize=4, symbolBrush=_COLORS[i % 6], name=name)
+                pw.plot(xs, ys, pen=pg.mkPen(_COLORS[i % 6], width=2 if smoothing else 1.5),
+                        symbol=None if smoothing else 'o', symbolSize=4,
+                        symbolBrush=_COLORS[i % 6], name=name)
         pw.setLabel('left', self._norm_text if order == 0 else
                     f'{("d", "d²")[order - 1]}({self._norm_text}) / {("dE", "dE²")[order - 1]}  '
                     f'(per {"keV" if order == 1 else "keV²"})')

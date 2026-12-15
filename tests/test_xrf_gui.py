@@ -270,3 +270,35 @@ def test_roi_plot_derivatives(tab, tmp_path):
     assert np.allclose(item()[1], X.derivative(E, y, 2)[1])
     tab._cmb_deriv.setCurrentIndex(0)
     assert tab._chk_ry.isEnabled() and np.allclose(item()[1], y)
+
+
+def test_smoothing_shown_against_unsmoothed_data(tab):
+    from prism.core import xrf_mca as X
+    rng = np.random.default_rng(0)
+    E = np.linspace(8.0, 9.0, 80)
+    y = 1 + np.tanh((E - 8.5) / 0.05) + rng.normal(0, 0.05, E.size)
+    tab._points = [object()]                                   # only so the plot is not skipped
+    tab._result = dict(E=E, series={'ROI 1': (y, np.ones_like(y))})
+    tab._norm_text = 'counts'
+    items = lambda: tab._pw_roi.listDataItems()
+    tab._draw_roi_plot()
+    assert len(items()) == 1 and np.allclose(items()[0].getData()[1], y)       # no smoothing: data only
+    tab._sp_dsmooth.setValue(9)
+    assert len(items()) == 2                                   # grey raw + smoothed curve
+    assert np.allclose(items()[0].getData()[1], y)             # raw behind
+    ys = items()[1].getData()[1]
+    assert np.allclose(ys, X.smoothed(E, y, 9)[1]) and np.std(np.diff(ys)) < np.std(np.diff(y))
+    tab._chk_raw.setChecked(False)
+    assert len(items()) == 1 and np.allclose(items()[0].getData()[1], ys)
+    tab._chk_raw.setChecked(True)
+    tab._cmb_deriv.setCurrentIndex(1)                          # user chose 9: not overridden by the mode
+    assert tab._sp_dsmooth.value() == 9 and len(items()) == 2
+    raw_d = items()[0].getData()[1]
+    assert np.std(raw_d) > np.std(items()[1].getData()[1])     # unsmoothed derivative is much noisier
+
+
+def test_derivative_mode_suggests_smoothing_until_user_sets_it(tab):
+    tab._cmb_deriv.setCurrentIndex(1)
+    assert tab._sp_dsmooth.value() == 5
+    tab._cmb_deriv.setCurrentIndex(0)
+    assert tab._sp_dsmooth.value() == 1
