@@ -131,12 +131,14 @@ class FPrimeTab(QWidget):
     def request(self, slot: int, Z: int, shell: str, label: str = ''):
         """The Data tab wants f'/f'' for element ``slot`` (edge Z/shell)."""
         self._target = {'slot': slot, 'Z': Z, 'shell': shell, 'label': label or f'Element {slot + 1}'}
+        self.panel.pin_edge(Z, shell)
         self.panel.select_edge(Z, shell)
         self.refresh_db()
         self._update_target_bar()
         self._update_buttons()
 
     def clear_request(self):
+        self.panel.unpin_edge()
         self._target = None
         self._update_target_bar()
         self._update_buttons()
@@ -251,6 +253,13 @@ class FPrimeTab(QWidget):
         t, res = self._target, self.panel.current_result()
         if t is None or res is None:
             return
+        if (res.Z, res.shell) != (t['Z'], t['shell']):
+            ans = QMessageBox.question(
+                self, 'Different edge',
+                f"The Data tab asked for {t['label']} ({t['shell']} edge), but this calculation is "
+                f"for Z={res.Z} {res.shell}. Use it for {t['label']} anyway?")
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         errors = [x for lvl, x in res.warnings if lvl == 'error']
         if errors:
             ans = QMessageBox.question(
@@ -260,6 +269,7 @@ class FPrimeTab(QWidget):
             if ans != QMessageBox.StandardButton.Yes:
                 return
         self.apply_requested.emit(t['slot'], res)
+        self.panel.unpin_edge()
         self._target = None
         self._update_target_bar()
         self._update_buttons()
@@ -270,6 +280,7 @@ class FPrimeTab(QWidget):
         if t is None:
             return
         self.revert_requested.emit(t['slot'])
+        self.panel.unpin_edge()
         self._target = None
         self._update_target_bar()
         self._update_buttons()

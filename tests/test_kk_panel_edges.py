@@ -122,3 +122,27 @@ def test_dragging_the_band_sets_the_range(app):
     reg.setRegion((11.4, 12.6))
     reg.sigRegionChangeFinished.emit(reg)
     assert p.range_keV() == (11.4, 12.6)
+
+
+def test_requested_edge_survives_range_filter_and_wrong_edge_is_questioned(app, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    from prism.fprime_tab import FPrimeTab
+    t = FPrimeTab()
+    t.request(0, 79, 'L3', 'Au')                               # Data tab wants Au L3 (11.919 keV)
+    E = np.linspace(8.45, 9.3, 120)                            # scan far from it (Yb L3 / Cu K region)
+    t.panel.load_array(np.column_stack([E, np.ones_like(E)]), ['E', 'mu'], 'x')
+    assert t.panel.selected_edge() == (79, 'L3')               # not swapped for another element
+    zs = _elements(t.panel)
+    assert 29 in zs and 79 in zs                               # in-range elements plus the requested one
+    t.panel.select_edge(29, 'K')                               # user picks another edge, then applies
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question',
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No))
+    got = []
+    t.apply_requested.connect(lambda slot, res: got.append(slot))
+    t.panel._compute()
+    t._use()
+    assert asked and 'Different edge' in str(asked[0]) or 'Au' in str(asked[0])
+    assert got == []
+    t.clear_request()
+    assert t.panel._pinned is None

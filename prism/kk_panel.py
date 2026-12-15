@@ -51,6 +51,7 @@ class KKPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._pinned: tuple[int, str] | None = None   # edge requested by the Data tab: always offered
         self._edges: list[dict] | None = None        # every tabulated K/L edge (built on first use)
         self._data: np.ndarray | None = None
         self._names: list[str] = []
@@ -242,13 +243,21 @@ class KKPanel(QWidget):
         E = E[np.isfinite(E)] + self._spin_dE.value()
         return (float(E.min()), float(E.max())) if E.size else None
 
+    def pin_edge(self, Z: int, shell: str):
+        """Always offer this edge (the one the Data tab asked for), even outside the data range."""
+        self._pinned = (int(Z), shell)
+
+    def unpin_edge(self):
+        self._pinned = None
+
     def _candidate_edges(self, keep=None) -> list[dict]:
         """Edges to offer: those inside the data range (if requested and data are loaded);
         ``keep`` = (Z, shell) is always included."""
         rng = self._data_range_eV() if self._chk_range.isChecked() else None
         out = []
         for e in self._all_edges():
-            if rng is None or rng[0] <= e['E'] <= rng[1] or (e['Z'], e['shell']) == keep:
+            if (rng is None or rng[0] <= e['E'] <= rng[1]
+                    or (e['Z'], e['shell']) in (keep, self._pinned)):
                 out.append(e)
         return out
 
