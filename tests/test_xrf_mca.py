@@ -142,3 +142,26 @@ def test_real_scan_record_matches_files():
     pts = [X.read_point(p) for p in files[:3]]
     E, src = X.resolve_values(pts, h5_keys=['Mono_Energy'], record=rec, record_key='xtal_ene')
     assert np.isclose(E[0], 8.744092) and set(src) == {'scan record: xtal_ene'}
+
+
+def test_derivative_uneven_grid_and_cleanup():
+    from prism.core import xrf_mca as X
+    E = np.unique(np.concatenate([np.linspace(8.0, 8.9, 40), np.linspace(8.9, 9.1, 80)]))   # fine near edge
+    y = np.sin(3 * E)
+    E1, d1 = X.derivative(E, y, 1)
+    E2, d2 = X.derivative(E, y, 2)
+    assert np.allclose(d1[2:-2], 3 * np.cos(3 * E1[2:-2]), atol=0.02)
+    assert np.allclose(d2[3:-3], -9 * np.sin(3 * E2[3:-3]), atol=0.2)
+    # unsorted input with NaNs and a duplicated energy
+    Ex = np.array([3.0, 1.0, np.nan, 2.0, 2.0, 4.0, 5.0])
+    yx = np.array([9.0, 1.0, 5.0, 4.0, 4.0, 16.0, 25.0])
+    Eo, do = X.derivative(Ex, yx, 1)
+    assert list(Eo) == [1.0, 2.0, 3.0, 4.0, 5.0] and np.allclose(do[1:-1], [4.0, 6.0, 8.0])
+    # smoothing reduces noise in the second derivative
+    rng = np.random.default_rng(1)
+    En = np.linspace(0, 10, 300)
+    yn = En ** 2 / 2 + rng.normal(0, 0.01, En.size)
+    raw = X.derivative(En, yn, 2)[1]
+    sm = X.derivative(En, yn, 2, smooth=21)[1]
+    assert np.std(sm - 1.0) < 0.1 * np.std(raw - 1.0)
+    assert X.derivative([1.0, 2.0], [1.0, 2.0], 2)[0].size == 0                 # too few points

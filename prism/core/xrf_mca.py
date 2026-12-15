@@ -275,3 +275,35 @@ def available_keys(points, record: dict | None) -> list[str]:
     if record:
         keys += [f'scan record: {k}' for k in sorted(next(iter(record.values())))]
     return keys
+
+
+def derivative(E, y, order: int = 1, smooth: int = 1):
+    """d^order y / dE^order of a scan on a possibly uneven energy grid.
+
+    Points with non-finite E or y are dropped, the rest sorted by energy and points at the
+    same energy averaged.  ``smooth`` >= 5 first applies a Savitzky-Golay filter (quadratic,
+    window of that many points, forced odd) to y; the derivatives are then central differences
+    on the actual energy spacing (``np.gradient``), so uneven steps are handled.
+    Returns (E_unique_sorted, derivative) -- units of y per unit of E**order; fewer than
+    ``order + 2`` points give empty arrays.
+    """
+    E = np.asarray(E, dtype=float)
+    y = np.asarray(y, dtype=float)
+    m = np.isfinite(E) & np.isfinite(y)
+    E, y = E[m], y[m]
+    o = np.argsort(E, kind='stable')
+    E, y = E[o], y[o]
+    if E.size:
+        u, inv = np.unique(E, return_inverse=True)
+        y = np.bincount(inv, weights=y) / np.bincount(inv)
+        E = u
+    if E.size < order + 2:
+        return np.array([]), np.array([])
+    w = int(smooth) | 1
+    if smooth >= 5 and w < E.size:
+        from scipy.signal import savgol_filter
+        y = savgol_filter(y, w, 2)
+    d = y
+    for _ in range(order):
+        d = np.gradient(d, E)
+    return E, d

@@ -245,3 +245,28 @@ def test_send_to_fprime_tab(app, tmp_path, monkeypatch):
     assert np.allclose(E, w._xrf_tab.result()['E'] * 1000) and np.all(np.diff(E) > 0)
     assert pn._combo_units.currentText() == 'keV'
     assert 'scan record' in pn._path
+
+
+def test_roi_plot_derivatives(tab, tmp_path):
+    from prism.core import xrf_mca as X
+    d = _scan(tmp_path)
+    _record(tmp_path)
+    tab.load_folder(str(d))
+    tab._rois[0].update(lo=10, hi=13)
+    tab._sync_table()
+    tab._refresh()
+    E = tab.result()['E']
+    y = tab.result()['series']['ROI 1'][0]
+    item = lambda: tab._pw_roi.listDataItems()[0].getData()
+    assert np.allclose(item()[1], y)                           # default: the signal itself
+    tab._sp_dsmooth.setValue(1)
+    tab._cmb_deriv.setCurrentIndex(1)
+    xs, ys = item()
+    ex, ed = X.derivative(E, y, 1)
+    assert np.allclose(xs, ex) and np.allclose(ys, ed)
+    assert not tab._chk_ry.isEnabled() and tab._sp_dsmooth.isEnabled()
+    assert 'd(' in tab._pw_roi.getAxis('left').labelText
+    tab._cmb_deriv.setCurrentIndex(2)
+    assert np.allclose(item()[1], X.derivative(E, y, 2)[1])
+    tab._cmb_deriv.setCurrentIndex(0)
+    assert tab._chk_ry.isEnabled() and np.allclose(item()[1], y)

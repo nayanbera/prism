@@ -247,8 +247,22 @@ class XRFTab(QWidget):
         self._chk_rx, self._chk_ry = QCheckBox('log x'), QCheckBox('log y')
         self._chk_sy.setChecked(True)                      # spectra: log counts by default
         self._plots_split = QSplitter(Qt.Orientation.Vertical)     # drag the handle between plots
+        self._cmb_deriv = QComboBox()
+        self._cmb_deriv.addItems(['absorbance (ROI signal)', '1st derivative  d/dE',
+                                  '2nd derivative  d²/dE²'])
+        self._cmb_deriv.setToolTip('What the lower plot shows. Derivatives are taken of the ROI '
+                                   'signal on the energy axis (uneven steps are handled).')
+        self._sp_dsmooth = QSpinBox()
+        self._sp_dsmooth.setRange(1, 101)
+        self._sp_dsmooth.setValue(5)
+        self._sp_dsmooth.setPrefix('smooth ')
+        self._sp_dsmooth.setSuffix(' pts')
+        self._sp_dsmooth.setToolTip('Savitzky–Golay smoothing (window in points, quadratic) applied '
+                                    'before differentiating; 1 = none. Noise grows quickly with the '
+                                    'derivative order.')
         for row, pw in ((self._scale_row('Spectrum', self._chk_sx, self._chk_sy), self._pw_spec),
-                        (self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry), self._pw_roi)):
+                        (self._scale_row('ROI vs energy', self._chk_rx, self._chk_ry,
+                                         self._cmb_deriv, self._sp_dsmooth), self._pw_roi)):
             box = QWidget()
             bl = QVBoxLayout(box)
             bl.setContentsMargins(0, 0, 0, 0)
@@ -293,13 +307,17 @@ class XRFTab(QWidget):
             w.toggled.connect(self._draw_spectrum)
         for w in (self._chk_rx, self._chk_ry):
             w.toggled.connect(self._draw_roi_plot)
+        self._cmb_deriv.currentIndexChanged.connect(self._draw_roi_plot)
+        self._sp_dsmooth.valueChanged.connect(self._draw_roi_plot)
         self._set_enabled()
 
     @staticmethod
-    def _scale_row(title, cx, cy):
+    def _scale_row(title, cx, cy, *extra):
         h = QHBoxLayout()
         h.addWidget(QLabel(f'<b>{title}</b>'))
         h.addStretch(1)
+        for w in extra:
+            h.addWidget(w)
         h.addWidget(cx)
         h.addWidget(cy)
         return h
@@ -719,13 +737,24 @@ class XRFTab(QWidget):
             return
         E = self._result['E']
         ok = np.isfinite(E)
+        order = self._cmb_deriv.currentIndex()
+        self._sp_dsmooth.setEnabled(order > 0)
+        self._chk_ry.setEnabled(order == 0)               # derivatives change sign: linear y only
         for i, (name, (y, s)) in enumerate(self._result['series'].items()):
             m = ok & np.isfinite(y)
-            if m.any():
-                pw.plot(E[m], y[m], pen=pg.mkPen(_COLORS[i % 6], width=1.5), symbol='o',
+            if not m.any():
+                continue
+            if order == 0:
+                xs, ys = E[m], y[m]
+            else:
+                xs, ys = X.derivative(E[m], y[m], order, self._sp_dsmooth.value())
+            if len(xs):
+                pw.plot(xs, ys, pen=pg.mkPen(_COLORS[i % 6], width=1.5), symbol='o',
                         symbolSize=4, symbolBrush=_COLORS[i % 6], name=name)
-        pw.setLabel('left', self._norm_text)
-        pw.setLogMode(x=self._chk_rx.isChecked(), y=self._chk_ry.isChecked())
+        pw.setLabel('left', self._norm_text if order == 0 else
+                    f'{("d", "d²")[order - 1]}({self._norm_text}) / {("dE", "dE²")[order - 1]}  '
+                    f'(per {"keV" if order == 1 else "keV²"})')
+        pw.setLogMode(x=self._chk_rx.isChecked(), y=self._chk_ry.isChecked() and order == 0)
         k = self._sp_pt.value()
         if k and np.isfinite(E[k - 1]):
             x = np.log10(E[k - 1]) if self._chk_rx.isChecked() and E[k - 1] > 0 else E[k - 1]
