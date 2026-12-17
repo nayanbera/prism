@@ -212,6 +212,11 @@ class XRFTab(QWidget):
                                 'where the Kramers–Kronig f′/f″ is calculated.')
         self._btn_fp.clicked.connect(self._send_fprime)
         gl.addWidget(self._btn_fp)
+        self._btn_cmp = QPushButton('Compare absorption data…')
+        self._btn_cmp.setToolTip('Overlay the ROI chosen here (saved or not) with other saved '
+                                 'absorption data (CSV exports of this tab, or energy/signal text files).')
+        self._btn_cmp.clicked.connect(self.open_compare)
+        gl.addWidget(self._btn_cmp)
         self._btn_csv = QPushButton('Export table (CSV)…')
         self._btn_csv.clicked.connect(self._export)
         gl.addWidget(self._btn_csv)
@@ -812,6 +817,26 @@ class XRFTab(QWidget):
         return dict(E=E[m][o], y=y[m][o], i0=None,
                     label=f'MCA {name} ({self._folder.split("/")[-2] if "/" in self._folder else ""}; '
                           f'E: {self._result["source_line"]})')
+
+    def open_compare(self):
+        """Open (or raise) the window that compares absorption data of several samples."""
+        from .xrf_compare import XRFCompareDialog
+        if getattr(self, '_compare', None) is None:
+            self._compare = XRFCompareDialog(get_current=self._payload_quiet, parent=self)
+        self._compare.show()
+        self._compare.raise_()
+        self._compare.activateWindow()
+        return self._compare
+
+    def _payload_quiet(self):
+        """Like _payload but without a warning box (used by the compare window)."""
+        if not self._result or self._cmb_send.currentText() not in self._result['series']:
+            return None
+        E = self._result['E']
+        y, _ = self._result['series'][self._cmb_send.currentText()]
+        if (np.isfinite(E) & np.isfinite(y)).sum() < 3:
+            return None
+        return self._payload()
 
     def _send(self):
         pl = self._payload()
