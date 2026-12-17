@@ -192,6 +192,11 @@ class DecompositionTab(QWidget):
         self._btn_ref = QPushButton('Load reference partials…')
         self._btn_ref.clicked.connect(self._load_reference)
         top.addWidget(self._btn_ref)
+        self._btn_cmp = QPushButton('Compare systems…')
+        self._btn_cmp.setToolTip('Plot the partials of several systems together: the decomposition '
+                                 'just run (saved or not) and any number of saved partial files.')
+        self._btn_cmp.clicked.connect(self.open_compare)
+        top.addWidget(self._btn_cmp)
         self._chk_show_ref = QCheckBox('Show ref')
         self._chk_show_ref.setChecked(True)
         self._chk_show_ref.toggled.connect(self._toggle_ref_visibility)
@@ -1645,3 +1650,13 @@ class DecompositionTab(QWidget):
 
     def get_result(self) -> dict | None:
         return self._result
+
+    def open_compare(self):
+        """Open (or raise) the window comparing partials of several systems."""
+        from .compare_systems import CompareSystemsDialog
+        if getattr(self, '_compare', None) is None:
+            self._compare = CompareSystemsDialog(get_current=self.get_result, parent=self)
+        self._compare.show()
+        self._compare.raise_()
+        self._compare.activateWindow()
+        return self._compare
