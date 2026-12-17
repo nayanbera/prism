@@ -32,6 +32,9 @@ class XRFCompareDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Compare absorption data')
         self.resize(1150, 650)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setSizeGripEnabled(True)
         self._get_current = get_current      # callable -> {'E' (keV), 'y', 'label'} or None
         self._curves: list[dict] = []
         self._build_ui()

@@ -30,6 +30,9 @@ class CompareSystemsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Compare q-decomposed systems')
         self.resize(1250, 640)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setSizeGripEnabled(True)
         self._get_current = get_current          # callable -> result dict of the tab-3 run, or None
         self._systems: list[dict] = []
         self._build_ui()
