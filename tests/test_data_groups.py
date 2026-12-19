@@ -39,3 +39,15 @@ def test_select_set_and_remove(monkeypatch):
     assert dt._selected_rows() == {2, 3}
     dt._btn_remove.click()
     assert [d['group'] for d in dt._datasets] == [1, 1]
+
+
+def test_slice_log_mode_plots_log10_values():
+    dt = _tab()
+    dt._chk_slice_logy.setChecked(True)
+    dt._sl_q.setValue(5)
+    pt = dt._slice_items[0][0]
+    y = float(pt.getData()[1][0])
+    I = float(np.interp(dt._q_grid()[5], dt._datasets[0]['q'], dt._datasets[0]['I']))
+    assert y == pytest.approx(np.log10(I))
+    dt._chk_slice_logy.setChecked(False)
+    assert float(dt._slice_items[0][0].getData()[1][0]) == pytest.approx(I)

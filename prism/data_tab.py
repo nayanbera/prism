@@ -1168,6 +1168,7 @@ class DataTab(QWidget):
     def _on_slice_logy_toggled(self, v: bool):
         for pw in self._slice_panels:
             pw.setLogMode(x=False, y=v)
+        self._on_q_slider(self._sl_q.value())      # items must be re-created in log units
 
     def _rebuild_slice_panels(self, n: int):
         """Rebuild n PlotWidget panels in the right vertical splitter."""
@@ -1230,6 +1231,7 @@ class DataTab(QWidget):
             self._rebuild_slice_panels(n)
 
         total = len(active)
+        logy = self._chk_slice_logy.isChecked()
         for panel_idx, (elem_i, fp_arr) in enumerate(panel_elems):
             pw = self._slice_panels[panel_idx]
             # Clear old items
@@ -1268,18 +1270,27 @@ class DataTab(QWidget):
                     continue
                 t   = k / max(total - 1, 1)
                 col = pg.mkColor(*_energy_color(t))
-                pt = pg.ScatterPlotItem(x=[x], y=[I_at_q], size=10,
+                # pyqtgraph log mode does not transform scatter/error-bar items: give them
+                # log10 values, which the log axis labels as 10^value
+                y_plot = np.log10(I_at_q) if logy else I_at_q
+                pt = pg.ScatterPlotItem(x=[x], y=[y_plot], size=10,
                                         pen=pg.mkPen(col), brush=pg.mkBrush(col))
                 pw.addItem(pt)
                 self._slice_items[panel_idx].append(pt)
                 if sig_at_q > 0:
+                    if logy:
+                        top = np.log10((I_at_q + sig_at_q) / I_at_q)
+                        bot = (np.log10(I_at_q / (I_at_q - sig_at_q))
+                               if sig_at_q < 0.99 * I_at_q else y_plot - np.log10(I_at_q * 0.01))
+                    else:
+                        top = bot = sig_at_q
                     ei = pg.ErrorBarItem(
-                        x=np.array([x]), y=np.array([I_at_q]),
-                        top=np.array([sig_at_q]), bottom=np.array([sig_at_q]),
+                        x=np.array([x]), y=np.array([y_plot]),
+                        top=np.array([top]), bottom=np.array([bot]),
                         pen=pg.mkPen(col, width=1.0))
                     pw.addItem(ei)
                     self._slice_items[panel_idx].append(ei)
-            pw.setLogMode(x=False, y=self._chk_slice_logy.isChecked())
+            pw.setLogMode(x=False, y=logy)
 
     # ── Helpers ───────────────────────────────────────────────────────────────
     def _row_color(self, idx: int, total: int) -> tuple[int, int, int]:
