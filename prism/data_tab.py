@@ -209,9 +209,7 @@ class DataTab(QWidget):
             lbl_st.setSizePolicy(QSizePolicy.Policy.Ignored,
                                   QSizePolicy.Policy.Preferred)
             self._elem_lbl_status.append(lbl_st)
-            grp.addWidget(lbl_st)
-
-            grp.addStretch()
+            grp.addWidget(lbl_st, 1)          # stretch: an Ignored-policy label gets no width otherwise
             elem_grid.addLayout(grp)
 
             # Wire signals — capture i in default arg
@@ -1286,7 +1284,8 @@ class DataTab(QWidget):
                     near_edge_mask = np.ones(len(fp_arr), dtype=bool)
             else:
                 x_vals = np.array([d['energy'] for d in active])
-                pw.setLabel('bottom', 'Energy (keV)')
+                pw.setLabel('bottom', "Energy (keV)   —   choose element/edge and press "
+                                      "'Calculate f′/f″' to plot against f′")
                 pw.setTitle('I(q, E)  vs  energy  at selected q')
                 near_edge_mask = np.ones(len(x_vals), dtype=bool)
 
