@@ -1,5 +1,6 @@
 """Anomalous scattering factors tab — f'/f'' plots (element selection lives in Data tab)."""
 
+import functools
 import numpy as np
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
 import pyqtgraph as pg
@@ -26,10 +27,18 @@ _COMMON = {
 def _fp_fpp(Z: int, energies_keV: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if not _HAS_XRAYDB:
         raise RuntimeError('xraydb not installed — run: pip install xraydb')
-    e_eV = energies_keV * 1000.0
-    fp  = np.array([xraydb.f1_chantler(Z, e) for e in e_eV], dtype=float)
-    fpp = np.array([abs(xraydb.f2_chantler(Z, e)) for e in e_eV], dtype=float)
+    e_eV = np.asarray(energies_keV, dtype=float) * 1000.0
+    pairs = [_f1_f2_one(int(Z), float(e)) for e in e_eV]
+    fp  = np.array([a for a, _ in pairs], dtype=float)
+    fpp = np.array([b for _, b in pairs], dtype=float)
     return fp, fpp
+
+
+@functools.lru_cache(maxsize=None)
+def _f1_f2_one(Z: int, e_eV: float) -> tuple[float, float]:
+    """Each xraydb call decompresses its table (~1 ms); the same energies are asked
+    for again at every selection change, so remember them."""
+    return float(xraydb.f1_chantler(Z, e_eV)), float(abs(xraydb.f2_chantler(Z, e_eV)))
 
 
 def _edge_energy_keV(Z: int, shell: str) -> float:

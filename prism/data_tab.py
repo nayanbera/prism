@@ -1,6 +1,7 @@
 """Data loading tab — add I(q,E) files, assign energies, preview plots."""
 
 from pathlib import Path
+import functools
 import numpy as np
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTableWidget,
@@ -30,6 +31,14 @@ def _energy_color(t: float) -> tuple[int, int, int]:
             f = (t - t0) / (t1 - t0)
             return tuple(int(c0[k] + f * (c1[k] - c0[k])) for k in range(3))
     return (255, 0, 0)
+
+
+@functools.lru_cache(maxsize=None)
+def _cached_edge_energy(Z: int, shell: str) -> float:
+    """Edge energy lookup is a database query; the element scan makes ~750 of them
+    per call, so remember the results."""
+    from .anomalous_tab import _edge_energy_keV
+    return _edge_energy_keV(Z, shell)
 
 
 class DataTab(QWidget):
@@ -438,10 +447,13 @@ class DataTab(QWidget):
             return
         groups = {self._datasets[r].get('group') for r in sel}
         sm, md = self._table.selectionModel(), self._table.model()
+        self._table.blockSignals(True)       # one update at the end, not one per row
         for r, d in enumerate(self._datasets):
             if d.get('group') in groups:
                 sm.select(md.index(r, 0),
                           sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+        self._table.blockSignals(False)
+        self._on_selection_changed()
 
     def _remove_selected(self):
         rows = sorted({idx.row() for idx in self._table.selectedIndexes()},
@@ -944,7 +956,8 @@ class DataTab(QWidget):
         ))
 
     def _update_element_presets(self, elem_idx: int = 0):
-        from .anomalous_tab import _edge_energy_keV, _SHELLS
+        from .anomalous_tab import _SHELLS
+        _edge_energy_keV = _cached_edge_energy
         status = self._elem_lbl_status[elem_idx]
         try:
             import xraydb

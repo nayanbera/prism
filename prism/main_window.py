@@ -79,7 +79,11 @@ class MainWindow(QMainWindow):
     def _on_fp_fpp(self, elements: list):
         """Receive list of {'Z','label','fp','fpp'} dicts from DataTab."""
         self._decomp_tab.set_elements(elements)
-        self._anom_tab.display(self._data_tab.active_energies, elements)
+        # the dense f'/f'' curves are slow to compute: draw them only when tab 2 is
+        # showing (otherwise at the moment it is opened), not on every row selection
+        self._anom_pending = elements
+        if self._tabs.currentWidget() is self._anom_tab:
+            self._draw_anom()
         self._status.showMessage("f'/f'' ready — run decomposition in tab 3", 4000)
 
     def _console_tokens(self) -> dict:
@@ -113,7 +117,15 @@ class MainWindow(QMainWindow):
         self._status.showMessage('XRF ROI loaded as the absorption scan in the f′/f″ tab; choose '
                                  'the element/edge there', 6000)
 
+    def _draw_anom(self):
+        elements = getattr(self, '_anom_pending', None)
+        if elements is not None:
+            self._anom_pending = None
+            self._anom_tab.display(self._data_tab.active_energies, elements)
+
     def _on_tab_changed(self, _idx: int):
+        if self._tabs.currentWidget() is self._anom_tab:
+            self._draw_anom()
         # left the f'/f'' tab without applying: tell the Data tab what is really in use
         t = self._fp_tab._target
         if t is not None and self._tabs.currentWidget() is not self._fp_tab:
