@@ -51,3 +51,18 @@ def test_slice_log_mode_plots_log10_values():
     assert y == pytest.approx(np.log10(I))
     dt._chk_slice_logy.setChecked(False)
     assert float(dt._slice_items[0][0].getData()[1][0]) == pytest.approx(I)
+
+
+def test_element_edge_calculate_is_manual():
+    dt = _tab()
+    assert dt._elem_Z[0] == 0 and len(dt._elem_fp[0]) == 0     # nothing automatic
+    cb = dt._elem_combo[0]
+    cb.setCurrentIndex(next(i for i in range(cb.count()) if cb.itemText(i).startswith('Au (')))
+    assert dt._elem_Z[0] == 79 and dt._elem_shell[0] == 'L3'
+    assert dt._edge_combo[0].count() > 3 and len(dt._elem_fp[0]) == 0
+    dt._edge_combo[0].setCurrentIndex(dt._edge_combo[0].findData('L2'))
+    assert dt._elem_shell[0] == 'L2' and len(dt._elem_fp[0]) == 0
+    dt._btn_calc[0].click()
+    assert len(dt._elem_fp[0]) == 4
+    dt._table.selectRow(0)                                       # follows the selection
+    assert len(dt._elem_fp[0]) == 1

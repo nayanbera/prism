@@ -98,9 +98,7 @@ def test_single_element_stuhrmann_shows_every_energy(app, tmp_path, monkeypatch)
         ds['active'] = True
         dt._datasets.append(ds)
     dt._sort_and_emit()
-    cb = dt._elem_combo[0]
-    cb.setCurrentIndex(next(i for i in range(cb.count())
-                            if cb.itemText(i).startswith('Au') and 'L3' in cb.itemText(i)))
+    dt.set_element(0, 79, 'L3')
     dt._update_stuhr_slice(0.1)
     n = sum(1 for it in dt._slice_items[0] if type(it).__name__ == 'ScatterPlotItem')
     assert n == len(files)                      # was len(files) - 1 (max-f' point dropped)

@@ -75,7 +75,8 @@ class DataTab(QWidget):
         self._elem_src:   list             = []   # 'Tabulated' / 'Calculated (KK)' per slot
         self._elem_lbl_edge:   list        = []
         self._elem_lbl_status: list        = []
-        self._preset_maps: list[dict]      = [{}, {}, {}]
+        self._edge_combo:  list            = []   # edge (shell) combo per slot
+        self._btn_calc:    list            = []   # 'Calculate f′/f″' per slot
         # Fluorescence background estimate (None until Estimate is pressed)
         self._fluor: dict | None           = None
         self._fluor_lines: list            = []   # (InfiniteLine, value)
@@ -149,7 +150,7 @@ class DataTab(QWidget):
         lay.addLayout(cal_row)
 
         # ── Resonant element rows (up to 3 elements) ─────────────────────────
-        elem_grid = QHBoxLayout()
+        elem_grid = QVBoxLayout()
         for i in range(3):
             grp = QHBoxLayout()
             grp.addWidget(QLabel(f'Element {i+1}:'))
@@ -164,11 +165,28 @@ class DataTab(QWidget):
 
             combo = QComboBox()
             combo.addItem('(select element)')
-            combo.setMinimumWidth(220)
+            for lbl in self._element_labels():
+                combo.addItem(lbl)
+            combo.setMinimumWidth(130)
+            combo.setToolTip('1. Choose the resonant element.')
             if i != 0:
                 combo.setEnabled(False)
             self._elem_combo.append(combo)
             grp.addWidget(combo)
+
+            ecombo = QComboBox()
+            ecombo.setMinimumWidth(150)
+            ecombo.setToolTip('2. Choose the absorption edge.')
+            ecombo.setEnabled(False)
+            self._edge_combo.append(ecombo)
+            grp.addWidget(ecombo)
+
+            bcalc = QPushButton("Calculate f′/f″")
+            bcalc.setToolTip("3. Compute f′ and f″ of this element at the energies of the\n"
+                             "selected datasets (nothing is calculated until you press this).")
+            bcalc.setEnabled(False)
+            self._btn_calc.append(bcalc)
+            grp.addWidget(bcalc)
 
             src = QComboBox()
             src.addItems(['f′/f″: tabulated', 'f′/f″: calculated (KK)'])
@@ -193,19 +211,18 @@ class DataTab(QWidget):
             self._elem_lbl_status.append(lbl_st)
             grp.addWidget(lbl_st)
 
-            if i < 2:
-                sep = QLabel(' | ')
-                grp.addWidget(sep)
-
+            grp.addStretch()
             elem_grid.addLayout(grp)
 
             # Wire signals — capture i in default arg
             combo.currentIndexChanged.connect(
-                lambda idx, ei=i: self._on_element_preset(idx, ei))
+                lambda idx, ei=i: self._on_element_chosen(idx, ei))
+            ecombo.currentIndexChanged.connect(
+                lambda idx, ei=i: self._on_edge_chosen(idx, ei))
+            bcalc.clicked.connect(lambda _=False, ei=i: self._compute_fp_fpp(ei))
             chk.toggled.connect(
                 lambda checked, ei=i: self._on_elem_chk_toggled(checked, ei))
 
-        elem_grid.addStretch()
         lay.addLayout(elem_grid)
 
         # Splitter: table on left, plot on right
@@ -930,9 +947,15 @@ class DataTab(QWidget):
     def _on_elem_chk_toggled(self, checked: bool, elem_idx: int):
         """Enable/disable the combo for secondary elements."""
         self._elem_combo[elem_idx].setEnabled(checked)
+        self._edge_combo[elem_idx].setEnabled(checked and self._elem_Z[elem_idx] > 0)
+        self._btn_calc[elem_idx].setEnabled(checked and self._elem_Z[elem_idx] > 0)
         self._elem_src[elem_idx].setEnabled(checked)
         if not checked:
             self._elem_Z[elem_idx] = 0
+            self._elem_combo[elem_idx].blockSignals(True)
+            self._elem_combo[elem_idx].setCurrentIndex(0)
+            self._elem_combo[elem_idx].blockSignals(False)
+            self._fill_edge_combo(elem_idx, 0)
             self._elem_shell[elem_idx] = ''
             self._elem_override[elem_idx] = None
             self._set_source_combo(elem_idx, False)
@@ -943,9 +966,7 @@ class DataTab(QWidget):
             self._rebuild_slice_panels(self._n_active_elems())
             self._emit_fp_fpp()
         else:
-            # Trigger a compute if already has a selection
-            if self._elem_Z[elem_idx] != 0:
-                self._compute_fp_fpp(elem_idx)
+            pass            # the user chooses element/edge and presses Calculate
 
     def _n_active_elems(self) -> int:
         """Number of enabled element rows that have fp computed."""
@@ -955,101 +976,96 @@ class DataTab(QWidget):
             and len(self._elem_fp[i]) > 0
         ))
 
-    def _update_element_presets(self, elem_idx: int = 0):
-        from .anomalous_tab import _SHELLS
-        _edge_energy_keV = _cached_edge_energy
-        status = self._elem_lbl_status[elem_idx]
+    @staticmethod
+    def _element_labels() -> list[str]:
         try:
             import xraydb
         except ImportError:
-            status.setText('xraydb not installed — run: pip install xraydb')
-            return
-        active = [d for d in self._datasets
-                  if d.get('active', True) and d['energy'] is not None]
-        if not active:
-            status.setText('no energies found — set energies in the file table')
-            return
-        energies = np.array([d['energy'] for d in active])
-        e_min, e_max = float(energies.min()), float(energies.max())
-        candidates = []
-        for Z in range(10, 93):
-            try:
-                sym = xraydb.atomic_symbol(Z)
-            except Exception:
-                continue
-            for shell in _SHELLS:
-                e_edge = _edge_energy_keV(Z, shell)
-                if e_edge <= 0 or not (e_min - 0.3 <= e_edge <= e_max + 0.3):
-                    continue
-                score = min(int(np.sum(energies > e_edge)),
-                            int(np.sum(energies < e_edge)))
-                label = f'{sym} ({Z}) — {shell}  [{e_edge:.4f} keV]'
-                candidates.append((score, Z, shell, label))
-        candidates.sort(key=lambda x: (-x[0], x[1]))
-        if not candidates:
-            status.setText(f'no absorption edge within {e_min:.2f}–{e_max:.2f} keV '
-                           '(energies must be in keV)')
-        elif status.text().startswith(('xraydb', 'no ')):
-            status.setText('')
-        new_map = {lbl: (Z, sh) for _, Z, sh, lbl in candidates}
+            return []
+        return [f'{xraydb.atomic_symbol(Z)} ({Z})' for Z in range(10, 93)]
 
-        combo    = self._elem_combo[elem_idx]
-        prev_Z   = self._elem_Z[elem_idx]
-        prev_lbl = next((lbl for lbl, (Z, _) in new_map.items()
-                         if Z == prev_Z), None)
+    def _edges_of(self, Z: int) -> list[tuple[str, float]]:
+        """[(shell, keV)] of the absorption edges of element Z that exist."""
+        from .anomalous_tab import _SHELLS
+        out = []
+        for sh in _SHELLS:
+            e = _cached_edge_energy(Z, sh)
+            if e > 0:
+                out.append((sh, e))
+        return out
 
+    def _fill_edge_combo(self, elem_idx: int, Z: int, shell: str = ''):
+        ec = self._edge_combo[elem_idx]
+        ec.blockSignals(True)
+        ec.clear()
+        edges = self._edges_of(Z) if Z else []
+        for sh, e in edges:
+            ec.addItem(f'{sh}   [{e:.4f} keV]', sh)
+        if edges:
+            want = shell or ('L3' if Z > 50 else 'K')
+            k = next((j for j, (sh, _) in enumerate(edges) if sh == want), 0)
+            ec.setCurrentIndex(k)
+        ec.blockSignals(False)
+        ok = bool(edges) and self._elem_combo[elem_idx].isEnabled()
+        ec.setEnabled(ok)
+        self._btn_calc[elem_idx].setEnabled(ok)
+        return ec.currentData() if edges else ''
+
+    def _invalidate_fp(self, elem_idx: int, note: str = ''):
+        """Element/edge changed: drop the old f'/f'' until Calculate is pressed."""
+        self._elem_override[elem_idx] = None
+        self._set_source_combo(elem_idx, False)
+        self._elem_fp[elem_idx] = np.array([])
+        self._elem_fpp[elem_idx] = np.array([])
+        self._elem_lbl_status[elem_idx].setText(note)
+        self._elem_lbl_status[elem_idx].setStyleSheet('color: #ffb74d; font-size: 11px;')
+        self._rebuild_slice_panels(self._n_active_elems())
+        self._emit_fp_fpp()
+        q = self._q_grid()
+        if q is not None:
+            self._update_stuhr_slice(q[max(0, min(self._sl_q.value(), len(q) - 1))])
+
+    def set_element(self, elem_idx: int, Z: int, shell: str = '', calculate: bool = True):
+        """Choose element Z (and edge) for slot elem_idx, optionally calculating f'/f''."""
+        combo = self._elem_combo[elem_idx]
+        k = next((j for j in range(1, combo.count())
+                  if combo.itemText(j).endswith(f'({Z})')), 0)
         combo.blockSignals(True)
-        combo.clear()
-        combo.addItem('(select element)')
-        for _, Z, shell, lbl in candidates:
-            combo.addItem(lbl)
-        self._preset_maps[elem_idx] = new_map
-
-        if prev_lbl:
-            idx = combo.findText(prev_lbl)
-            combo.setCurrentIndex(max(1, idx))
-            combo.blockSignals(False)
-            self._compute_fp_fpp(elem_idx)
-        elif candidates and (elem_idx == 0):
-            combo.setCurrentIndex(1)
-            combo.blockSignals(False)
-            _, Z, shell, _ = candidates[0]
-            self._elem_Z[elem_idx] = Z
-            self._elem_shell[elem_idx] = shell
-            self._update_edge_label(elem_idx)
+        combo.setCurrentIndex(k)
+        combo.blockSignals(False)
+        if k == 0:
+            self._on_element_chosen(0, elem_idx)
+            return
+        self._elem_Z[elem_idx] = Z
+        self._elem_shell[elem_idx] = self._fill_edge_combo(elem_idx, Z, shell)
+        self._update_edge_label(elem_idx)
+        if calculate:
             self._compute_fp_fpp(elem_idx)
         else:
-            combo.blockSignals(False)
+            self._invalidate_fp(elem_idx, "press 'Calculate f′/f″'")
+
+    def _on_element_chosen(self, idx: int, elem_idx: int):
+        if idx == 0:
+            self._elem_Z[elem_idx] = 0
+            self._elem_shell[elem_idx] = ''
+            self._fill_edge_combo(elem_idx, 0)
+            self._elem_lbl_edge[elem_idx].setText('—')
+            self._invalidate_fp(elem_idx, '')
+            return
+        Z = int(self._elem_combo[elem_idx].currentText().rsplit('(', 1)[1].rstrip(')'))
+        self.set_element(elem_idx, Z, calculate=False)
+
+    def _on_edge_chosen(self, idx: int, elem_idx: int):
+        if idx < 0 or self._elem_Z[elem_idx] == 0:
+            return
+        self._elem_shell[elem_idx] = self._edge_combo[elem_idx].currentData() or ''
+        self._update_edge_label(elem_idx)
+        self._invalidate_fp(elem_idx, "press 'Calculate f′/f″'")
 
     def _update_edge_label(self, elem_idx: int):
         from .anomalous_tab import _edge_energy_keV
         e = _edge_energy_keV(self._elem_Z[elem_idx], self._elem_shell[elem_idx])
         self._elem_lbl_edge[elem_idx].setText(f'{e:.4f} keV' if e else '—')
-
-    def _on_element_preset(self, idx: int, elem_idx: int):
-        if idx == 0:
-            self._elem_override[elem_idx] = None
-            self._set_source_combo(elem_idx, False)
-            self._elem_fp[elem_idx] = np.array([])
-            self._elem_fpp[elem_idx] = np.array([])
-            self._elem_Z[elem_idx] = 0
-            self._elem_shell[elem_idx] = ''
-            self._elem_lbl_edge[elem_idx].setText('—')
-            self._elem_lbl_status[elem_idx].setText('')
-            self._rebuild_slice_panels(self._n_active_elems())
-            q = self._q_grid()
-            if q is not None:
-                self._update_stuhr_slice(
-                    q[max(0, min(self._sl_q.value(), len(q)-1))])
-            return
-        lbl = self._elem_combo[elem_idx].currentText()
-        if lbl not in self._preset_maps[elem_idx]:
-            return
-        Z, shell = self._preset_maps[elem_idx][lbl]
-        self._elem_Z[elem_idx] = Z
-        self._elem_shell[elem_idx] = shell
-        self._update_edge_label(elem_idx)
-        self._compute_fp_fpp(elem_idx)
 
     def _compute_fp_fpp(self, elem_idx: int):
         from .anomalous_tab import _fp_fpp
@@ -1425,21 +1441,22 @@ class DataTab(QWidget):
             if reply == QMessageBox.StandardButton.Yes:
                 self._clear()
 
-        # Restore element Z/shell BEFORE _sort_and_emit so _update_element_presets
-        # can match them against the newly available energies.
+        # Elements of the saved session are applied after the data are loaded.
+        restore = []
         for i, elem_info in enumerate(data.get('elements', [])):
             if i >= 3:
                 break
             Z       = int(elem_info.get('Z', 0))
             shell   = str(elem_info.get('shell', ''))
             enabled = bool(elem_info.get('enabled', i == 0))
-            self._elem_Z[i]     = Z
-            self._elem_shell[i] = shell
             if i > 0:
                 self._elem_chk[i].blockSignals(True)
                 self._elem_chk[i].setChecked(enabled and Z > 0)
                 self._elem_combo[i].setEnabled(enabled and Z > 0)
+                self._elem_src[i].setEnabled(enabled and Z > 0)
                 self._elem_chk[i].blockSignals(False)
+            if Z > 0:
+                restore.append((i, Z, shell))
 
         # Restore q-grid settings (blockSignals to avoid early recomputation)
         for sp, key in [(self._q_min, 'q_min'), (self._q_max, 'q_max'),
@@ -1468,8 +1485,9 @@ class DataTab(QWidget):
                 errors.append(f'{Path(p).name}: {e}')
 
         self._next_group = base + top + 1
-        # Rebuild table, recolor, update element presets
         self._sort_and_emit()
+        for i, Z, shell in restore:          # a saved session: restore its elements
+            self.set_element(i, Z, shell, calculate=True)
 
         if errors:
             QMessageBox.warning(
@@ -1532,8 +1550,10 @@ class DataTab(QWidget):
         active = [d for d in self._datasets if d.get('active', True)]
         self.datasets_changed.emit(active)
         self._update_slider_range()
+        # f'/f'' already calculated must follow the energies now in use (cached lookups)
         for i in range(3):
-            self._update_element_presets(i)
+            if len(self._elem_fp[i]) > 0 and self._elem_Z[i]:
+                self._compute_fp_fpp(i)
 
     # ── Public API ────────────────────────────────────────────────────────────
     def get_common_grid(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
