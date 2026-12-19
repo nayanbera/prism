@@ -38,19 +38,21 @@ class DataTab(QWidget):
     kk_requested     = pyqtSignal(int, int, str)   # element slot, Z, shell -> open f'/f'' tab
 
     # Column indices (rows are selected to choose what is analysed)
-    _COL_ENERGY = 0
-    _COL_CF     = 1
-    _COL_THICK  = 2
-    _COL_QRANGE = 3
-    _COL_NPTS   = 4
-    _COL_SNR    = 5
-    _COL_FILE   = 6
-    COLS = ['Energy (keV)', 'CF', 'Thickness', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
+    _COL_GROUP  = 0
+    _COL_ENERGY = 1
+    _COL_CF     = 2
+    _COL_THICK  = 3
+    _COL_QRANGE = 4
+    _COL_NPTS   = 5
+    _COL_SNR    = 6
+    _COL_FILE   = 7
+    COLS = ['Set', 'Energy (keV)', 'CF', 'Thickness', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._datasets: list[dict]  = []
         self._curves:   list        = []
+        self._next_group = 1     # id of the next import batch ('Set' column)
         # Per-element state (3 slots)
         self._elem_Z:     list[int]        = [0, 0, 0]
         self._elem_shell: list[str]        = ['', '', '']
@@ -87,6 +89,9 @@ class DataTab(QWidget):
         self._btn_clear     = QPushButton('Clear all')
         self._btn_sel_all   = QPushButton('Select all')
         self._btn_sel_all.setToolTip('Select every row (Ctrl/Shift-click selects several).')
+        self._btn_sel_group = QPushButton('Select set')
+        self._btn_sel_group.setToolTip('Extend the selection to every row of the same import set\n'
+                                       '(files added together form one set), e.g. to remove it.')
         self._btn_desel_all = QPushButton('Clear selection')
         self._btn_desel_all.setToolTip('Unselect all rows.  With no rows selected, ALL datasets '
                                        'are analysed.')
@@ -110,7 +115,7 @@ class DataTab(QWidget):
             'and restores element selections and q-grid settings.')
         self._lbl_status = QLabel()
         for w in (self._btn_add, self._btn_remove, self._btn_clear,
-                  self._btn_sel_all, self._btn_desel_all, self._btn_damage, self._btn_edep, self._btn_design,
+                  self._btn_sel_all, self._btn_sel_group, self._btn_desel_all, self._btn_damage, self._btn_edep, self._btn_design,
                   self._btn_save_list, self._btn_load_list, self._lbl_status):
             btn_row.addWidget(w)
         btn_row.addStretch()
@@ -206,6 +211,7 @@ class DataTab(QWidget):
         self._table = QTableWidget(0, len(self.COLS))
         self._table.setHorizontalHeaderLabels(self.COLS)
         hdr = self._table.horizontalHeader()
+        hdr.setSectionResizeMode(self._COL_GROUP,  QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_ENERGY, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_CF,     QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_THICK,  QHeaderView.ResizeMode.ResizeToContents)
@@ -377,6 +383,7 @@ class DataTab(QWidget):
         self._btn_remove.clicked.connect(self._remove_selected)
         self._btn_clear.clicked.connect(self._clear_clicked)
         self._btn_sel_all.clicked.connect(self._table.selectAll)
+        self._btn_sel_group.clicked.connect(self._select_group)
         self._btn_desel_all.clicked.connect(self._table.clearSelection)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._btn_damage.clicked.connect(self._check_damage)
@@ -409,14 +416,32 @@ class DataTab(QWidget):
         paths, _ = QFileDialog.getOpenFileNames(
             self, 'Open SAXS data files', '',
             'Data files (*.dat *.txt *.chi *.h5 *.hdf5 *.nxs);;All files (*)')
+        n0 = len(self._datasets)
         for p in paths:
             try:
                 for ds in load_many(p):
                     ds['active'] = True      # derived from the row selection
+                    ds['group'] = self._next_group
                     self._datasets.append(ds)
             except Exception as e:
                 QMessageBox.warning(self, 'Load error', f'{Path(p).name}: {e}')
+        if len(self._datasets) > n0:         # files added together form one set
+            self._next_group += 1
         self._sort_and_emit()
+
+    def _select_group(self):
+        """Extend the row selection to every row of the sets already touched."""
+        sel = self._selected_rows()
+        if not sel:
+            QMessageBox.information(self, 'Nothing selected',
+                                    'Select a row first; its whole set will be selected.')
+            return
+        groups = {self._datasets[r].get('group') for r in sel}
+        sm, md = self._table.selectionModel(), self._table.model()
+        for r, d in enumerate(self._datasets):
+            if d.get('group') in groups:
+                sm.select(md.index(r, 0),
+                          sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
 
     def _remove_selected(self):
         rows = sorted({idx.row() for idx in self._table.selectedIndexes()},
@@ -1270,11 +1295,13 @@ class DataTab(QWidget):
         qrange = f"{ds['q'].min():.4f}–{ds['q'].max():.4f}"
         snr    = float(np.median(ds['sigma'] / np.maximum(ds['I'], 1e-30)))
 
-        for col, val in enumerate([e_str, f"{ds.get('CF', 1.0):g}", f"{ds.get('Thickness', 1.0):g}",
+        for col, val in enumerate([f"{ds.get('group', 0)}", e_str, f"{ds.get('CF', 1.0):g}", f"{ds.get('Thickness', 1.0):g}",
                                     qrange, str(len(ds['q'])), f'{snr:.3f}',
                                     Path(ds['path']).name + (f"  [frame {ds['frame']}]" if ds.get('frame') is not None else '')],
-                                   start=self._COL_ENERGY):
+                                   start=self._COL_GROUP):
             it = QTableWidgetItem(val)
+            it.setToolTip(str(ds['path']) +
+                          (f"\nframe {ds['frame']}" if ds.get('frame') is not None else ''))
             if col not in (self._COL_ENERGY, self._COL_CF, self._COL_THICK):
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(r, col, it)
@@ -1322,6 +1349,7 @@ class DataTab(QWidget):
                     'CF': ds.get('CF', 1.0),
                     'Thickness': ds.get('Thickness', 1.0),
                     'active': bool(ds.get('active', True)),
+                    'group': ds.get('group', 0),
                 }
                 for ds in self._datasets
             ],
@@ -1399,6 +1427,8 @@ class DataTab(QWidget):
 
         # Load each file
         errors = []
+        base = self._next_group
+        top = 0
         for entry in data.get('files', []):
             p = entry.get('path', '')
             try:
@@ -1406,10 +1436,14 @@ class DataTab(QWidget):
                 ds['energy'] = entry.get('energy')
                 set_calibration(ds, entry.get('CF'), entry.get('Thickness'))
                 ds['active'] = bool(entry.get('active', True))
+                g = int(entry.get('group', 0))
+                ds['group'] = base + g
+                top = max(top, g)
                 self._datasets.append(ds)
             except Exception as e:
                 errors.append(f'{Path(p).name}: {e}')
 
+        self._next_group = base + top + 1
         # Rebuild table, recolor, update element presets
         self._sort_and_emit()
 
@@ -1425,7 +1459,8 @@ class DataTab(QWidget):
 
     def _sort_and_emit(self):
         # Sort by energy
-        self._datasets.sort(key=lambda d: d['energy'] or 0)
+        # Sets stay together (in import order); energy order within each set
+        self._datasets.sort(key=lambda d: (d.get('group', 0), d['energy'] or 0))
 
         # Rebuild table and curves from scratch
         self._table.blockSignals(True)

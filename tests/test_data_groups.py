@@ -1,0 +1,41 @@
+"""Files imported together form a set that stays together and can be selected/removed."""
+import os
+import numpy as np
+import pytest
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+pytest.importorskip('PyQt6')
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from prism.data_tab import DataTab
+
+app = QApplication.instance() or QApplication([])
+
+
+def _tab():
+    dt = DataTab()
+    q = np.linspace(0.01, 0.3, 30)
+    # set 1: 11.00, 11.02 ; set 2: 11.01, 11.03  (interleaved in energy)
+    for g, e in [(1, 11.00), (2, 11.01), (1, 11.02), (2, 11.03)]:
+        dt._datasets.append(dict(q=q, I=np.exp(-q * 10), sigma=0.01 * np.ones_like(q),
+                                 energy=e, path=f'/data/set{g}/f{e}.dat', active=True,
+                                 CF=1.0, Thickness=1.0, group=g))
+    dt._sort_and_emit()
+    return dt
+
+
+def test_sets_not_interleaved_and_tooltip():
+    dt = _tab()
+    assert [d['group'] for d in dt._datasets] == [1, 1, 2, 2]
+    assert dt._table.item(0, dt._COL_FILE).toolTip() == '/data/set1/f11.0.dat'
+
+
+def test_select_set_and_remove(monkeypatch):
+    dt = _tab()
+    monkeypatch.setattr(QMessageBox, 'question',
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dt._table.selectRow(2)
+    dt._btn_sel_group.click()
+    assert dt._selected_rows() == {2, 3}
+    dt._btn_remove.click()
+    assert [d['group'] for d in dt._datasets] == [1, 1]
