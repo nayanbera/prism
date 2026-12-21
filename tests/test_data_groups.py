@@ -86,3 +86,12 @@ def test_color_button_matches_plot_and_can_change_it(monkeypatch):
     assert (10, 20, 30) in brushes or not dt._slice_items[0]
     dt._table.selectRow(0)                      # colours survive a rebuild
     assert dt._datasets[2]['color'] == (10, 20, 30)
+
+
+def test_only_selected_curves_are_visible():
+    dt = _tab()
+    assert all(c.isVisible() for c in dt._curves)
+    dt._table.selectRow(1)
+    assert [c.isVisible() for c in dt._curves] == [False, True, False, False]
+    dt._table.clearSelection()
+    assert all(c.isVisible() for c in dt._curves)

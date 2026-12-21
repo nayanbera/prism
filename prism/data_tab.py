@@ -568,7 +568,7 @@ class DataTab(QWidget):
             on = (not sel) or r in sel
             ds['active'] = on
             if r < len(self._curves):
-                self._curves[r].setOpacity(1.0 if on else 0.2)
+                self._curves[r].setVisible(on)      # only the selected data are drawn
         n = len(self._datasets)
         n_on = sum(1 for d in self._datasets if d.get('active', True))
         self._lbl_status.setText(f'{n} datasets loaded, {n_on} used'
