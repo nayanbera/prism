@@ -12,6 +12,7 @@ from .sim_data_tab import SimDataTab
 from .fprime_tab import FPrimeTab
 from .console_tab import ConsoleTab
 from .xrf_tab import XRFTab
+from .resonance_tab import ResonanceTab
 
 
 class MainWindow(QMainWindow):
@@ -32,6 +33,7 @@ class MainWindow(QMainWindow):
         self._fp_tab      = FPrimeTab()
         self._xrf_tab     = XRFTab()
         self._console_tab = ConsoleTab()
+        self._res_tab     = ResonanceTab()
 
         tabs.addTab(self._data_tab,   '1 · Data')
         tabs.addTab(self._anom_tab,   '2 · Anomalous factors')
@@ -42,6 +44,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._fp_tab,     "7 · f′/f″ calculation")
         tabs.addTab(self._xrf_tab,    '8 · XRF (MCA)')
         tabs.addTab(self._console_tab, '9 · CLI console')
+        tabs.addTab(self._res_tab,    '10 · Resonance check')
         self._console_tab.set_token_provider(self._console_tokens)
         self._tabs = tabs
 
