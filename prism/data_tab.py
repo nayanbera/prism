@@ -150,6 +150,25 @@ class DataTab(QWidget):
         cal_row.addStretch()
         lay.addLayout(cal_row)
 
+        norm_row = QHBoxLayout()
+        norm_row.addWidget(QLabel('Match scale in q range (per set):'))
+        self._norm_lo = QDoubleSpinBox(); self._norm_hi = QDoubleSpinBox()
+        for sp, v in ((self._norm_lo, 0.01), (self._norm_hi, 0.04)):
+            sp.setDecimals(4); sp.setRange(1e-4, 10.0); sp.setSingleStep(0.005); sp.setValue(v)
+        self._btn_norm = QPushButton('Match scale')
+        self._btn_norm.setToolTip(
+            'Multiply the CF of each selected row (all rows if none selected) so that its mean\n'
+            'intensity in this q range equals the median of its set.  Removes per-energy scale\n'
+            "errors (monitor response, drift) when no anomalous signal is expected in the range.\n"
+            'Rows of different sets (samples) are not matched to each other.')
+        self._btn_norm_undo = QPushButton('Undo match')
+        self._btn_norm_undo.setToolTip('Restore the CF values from before Match scale.')
+        for w in (self._norm_lo, QLabel('to'), self._norm_hi, QLabel('Å⁻¹'),
+                  self._btn_norm, self._btn_norm_undo):
+            norm_row.addWidget(w)
+        norm_row.addStretch()
+        lay.addLayout(norm_row)
+
         # ── Resonant element rows (up to 3 elements) ─────────────────────────
         elem_grid = QVBoxLayout()
         for i in range(3):
@@ -410,6 +429,8 @@ class DataTab(QWidget):
         self._btn_clear.clicked.connect(self._clear_clicked)
         self._btn_sel_all.clicked.connect(self._table.selectAll)
         self._btn_sel_group.clicked.connect(self._select_group)
+        self._btn_norm.clicked.connect(self._match_scale)
+        self._btn_norm_undo.clicked.connect(self._undo_match_scale)
         self._btn_desel_all.clicked.connect(self._table.clearSelection)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._btn_damage.clicked.connect(self._check_damage)
@@ -626,6 +647,55 @@ class DataTab(QWidget):
         self._table.blockSignals(False)
         if sel:
             self._emit_active()
+
+    def _band_mean(self, ds: dict, lo: float, hi: float) -> float:
+        q = ds['q']
+        if q.min() > lo or q.max() < hi:
+            return float('nan')
+        g = np.linspace(lo, hi, 60)
+        return float(np.mean(np.interp(g, q, ds['I'])))
+
+    def _match_scale(self):
+        """Per set: scale each selected dataset (via CF) to the set's median level in [lo, hi]."""
+        lo, hi = sorted((self._norm_lo.value(), self._norm_hi.value()))
+        if hi - lo < 1e-4 or not self._datasets:
+            return
+        sel = sorted(self._selected_rows()) or list(range(len(self._datasets)))
+        by_set: dict = {}
+        for k in sel:
+            by_set.setdefault(self._datasets[k].get('group'), []).append(k)
+        skipped, done = 0, 0
+        self._table.blockSignals(True)
+        for rows in by_set.values():
+            m = {k: self._band_mean(self._datasets[k], lo, hi) for k in rows}
+            ok = {k: v for k, v in m.items() if np.isfinite(v) and v > 0}
+            skipped += len(rows) - len(ok)
+            if len(ok) < 2:
+                continue
+            target = float(np.median(list(ok.values())))
+            for k, v in ok.items():
+                ds = self._datasets[k]
+                ds.setdefault('CF_before_match', ds['CF'])
+                if set_calibration(ds, cf=ds['CF'] * target / v):
+                    self._table.item(k, self._COL_CF).setText(f"{ds['CF']:g}")
+                    self._refresh_row(k)
+                    done += 1
+        self._table.blockSignals(False)
+        self._lbl_status.setText(f'Scale matched in {lo:g}–{hi:g} Å⁻¹: {done} datasets'
+                                 + (f' ({skipped} skipped: q range not covered)' if skipped else ''))
+        self._emit_active()
+
+    def _undo_match_scale(self):
+        sel = sorted(self._selected_rows()) or list(range(len(self._datasets)))
+        self._table.blockSignals(True)
+        for k in sel:
+            ds = self._datasets[k]
+            cf0 = ds.pop('CF_before_match', None)
+            if cf0 is not None and set_calibration(ds, cf=cf0):
+                self._table.item(k, self._COL_CF).setText(f"{ds['CF']:g}")
+                self._refresh_row(k)
+        self._table.blockSignals(False)
+        self._emit_active()
 
     def _on_item_changed(self, item: QTableWidgetItem):
         row = item.row()

@@ -95,3 +95,20 @@ def test_only_selected_curves_are_visible():
     assert [c.isVisible() for c in dt._curves] == [False, True, False, False]
     dt._table.clearSelection()
     assert all(c.isVisible() for c in dt._curves)
+
+
+def test_match_scale_per_set_and_undo():
+    dt = DataTab()
+    q = np.linspace(0.005, 0.3, 200)
+    base = np.exp(-q * 10) + 0.05
+    for g, scales in ((1, [1.0, 0.7, 1.3]), (2, [10.0, 7.0, 13.0])):
+        for k, s in enumerate(scales):
+            dt._datasets.append(dict(q=q, I=base * s, sigma=0.01 * base * s, energy=11.0 + 0.01 * k,
+                                     path=f'g{g}_{k}.dat', active=True, CF=1.0, Thickness=1.0, group=g))
+    dt._sort_and_emit()
+    dt._btn_norm.click()
+    lv = [dt._band_mean(d, 0.01, 0.04) for d in dt._datasets]
+    assert np.allclose(lv[:3], lv[0]) and np.allclose(lv[3:], lv[3])
+    assert lv[3] / lv[0] == pytest.approx(10.0, rel=1e-6)       # sets are not matched to each other
+    dt._btn_norm_undo.click()
+    assert [d['CF'] for d in dt._datasets] == [1.0] * 6
