@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout,
@@ -31,6 +31,8 @@ def _spin(lo, hi, val, dec=4, step=0.005):
 
 
 class ResonanceTab(QWidget):
+    send_data = pyqtSignal(list, str)        # corrected datasets, description
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._fd: rc.FolderData | None = None
@@ -104,8 +106,19 @@ class ResonanceTab(QWidget):
         self._btn_run.setEnabled(False)
         self._btn_save = QPushButton('Save report…')
         self._btn_save.setEnabled(False)
+        self._cmb_mode = QComboBox()
+        for k, v in rc.SCALE_MODES.items():
+            self._cmb_mode.addItem(v, k)
+        self._cmb_mode.setToolTip('How the per-energy scale is corrected in the curves sent to the Data tab.\n'
+                                  'Match: divide every energy by the scale found in the scale-matching band,\n'
+                                  'then put the set on an absolute scale with the median GC factor.')
+        self._btn_send = QPushButton('Send corrected data to Data tab')
+        self._btn_send.setEnabled(False)
+        self._btn_send.setToolTip('Adds the full curves of the selected sample, scale-corrected, as one new set\n'
+                                  'in the Data tab, ready for the f′/f″ and q-space decomposition steps.')
         self._lbl_status = QLabel()
-        for w in (self._btn_run, self._btn_save, self._lbl_status):
+        for w in (self._btn_run, self._btn_save, QLabel('Scale correction:'), self._cmb_mode, self._btn_send,
+                  self._lbl_status):
             r4.addWidget(w)
         r4.addStretch()
         lay.addLayout(r4)
@@ -135,6 +148,7 @@ class ResonanceTab(QWidget):
         self._btn_import.clicked.connect(self._import)
         self._btn_run.clicked.connect(self._analyse)
         self._btn_save.clicked.connect(self._save)
+        self._btn_send.clicked.connect(self._send)
         self._show_help()
 
     def _page(self, specs):
@@ -195,6 +209,7 @@ class ResonanceTab(QWidget):
         self._lbl_folder.setText(Path(self._fd.root).name)
         self._lbl_folder.setToolTip(self._fd.root)
         self._btn_run.setEnabled(True)
+        self._btn_send.setEnabled(True)
         ex = self._fd.analysis
         have = [k for k, v in (('GC factors', 'gc_CF' in ex), ('group summaries', 'groups' in ex),
                                ('solvent fits', bool(ex.get('solvent_alpha')))) if v]
@@ -365,3 +380,26 @@ class ResonanceTab(QWidget):
         if path:
             Path(path).write_text(self._last_html)
             self._lbl_status.setText(f'Saved {Path(path).name}')
+
+    def _scales(self, S):
+        nband = (self._n_lo.value(), self._n_hi.value())
+        qb, Ib, sb = rc.binned_curves(S, nband[0] * 0.99, nband[1] * 1.01, 30)
+        return rc.match_scales(qb, Ib, sb, nband)[2]
+
+    def _send(self):
+        """Corrected full curves of the selected sample -> Data tab (one new set)."""
+        if self._fd is None:
+            return
+        S = self._fd.samples[self._cmb_sample.currentData()]
+        mode = self._cmb_mode.currentData()
+        try:
+            scale = self._scales(S) if mode == 'match' else None
+            ds = rc.corrected_datasets(S, scale, mode)
+        except Exception as e:
+            QMessageBox.warning(self, 'Cannot prepare the data', str(e))
+            return
+        txt = f'{S.name}: {len(ds)} curves, {rc.SCALE_MODES[mode].split(" (")[0].lower()}'
+        if scale is not None:
+            txt += f' (energy scales removed: {scale.min():.3f}–{scale.max():.3f} of the median)'
+        self.send_data.emit(ds, txt)
+        self._lbl_status.setText('Sent: ' + txt)

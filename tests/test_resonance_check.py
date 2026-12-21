@@ -157,3 +157,35 @@ def test_binning_does_not_fake_energy_dependence_from_shifted_q_grids():
     qb, Ib, sb = rc.binned_curves(S, 0.0079, 0.1, 40)
     rel = Ib / Ib.mean(0) - 1
     assert np.abs(rel).max() < 0.01
+
+
+def test_corrected_curves_go_to_data_tab_flat_in_energy(tmp_path):
+    import os
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from prism.main_window import MainWindow
+    _write(tmp_path, 'S', amp=0.0, drift=0.0)              # per-energy scale 1+0.3*(E-7.2) built in
+    w = MainWindow()
+    t = w._res_tab
+    assert t.load(str(tmp_path))
+    dt = w._data_tab
+    # without correction the level changes ~9 % over the scan
+    t._cmb_mode.setCurrentIndex(t._cmb_mode.findData('none'))
+    t._btn_send.click()
+    raw = [dt._band_mean(d, 0.01, 0.04) for d in dt._datasets]
+    assert max(raw) / min(raw) > 1.05
+    dt._clear()
+    t._cmb_mode.setCurrentIndex(t._cmb_mode.findData('match'))
+    t._btn_send.click()
+    lv = np.array([dt._band_mean(d, 0.01, 0.04) for d in dt._datasets])
+    assert len(lv) == 10 and np.ptp(lv) / lv.mean() < 0.01          # flat after matching
+    assert all(d['group'] == dt._datasets[0]['group'] for d in dt._datasets)
+    assert w._tabs.currentWidget() is dt
+    # CF is stored so the Data tab can edit it consistently
+    d0 = dt._datasets[0]
+    assert d0['CF'] > 0 and d0['Thickness'] == 0.15
+    t2 = np.interp(0.02, d0['q'], d0['I'])
+    from prism.core.io import set_calibration
+    assert set_calibration(d0, cf=d0['CF'] * 2)
+    assert np.interp(0.02, d0['q'], d0['I']) == pytest.approx(2 * t2)

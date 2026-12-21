@@ -60,6 +60,7 @@ class MainWindow(QMainWindow):
         self._fp_tab.done.connect(lambda: self._tabs.setCurrentWidget(self._data_tab))
         self._xrf_tab.send_xrf.connect(self._on_xrf_from_mca)
         self._xrf_tab.send_fprime.connect(self._on_xrf_to_fprime)
+        self._res_tab.send_data.connect(self._on_res_to_data)
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._decomp_tab.variants_done.connect(self._export_tab.set_variants)
@@ -102,6 +103,11 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
         return toks
+
+    def _on_res_to_data(self, datasets: list, text: str):
+        n = self._data_tab.add_datasets(datasets)
+        self._tabs.setCurrentWidget(self._data_tab)
+        self._status.showMessage(f'Resonance check: {n} corrected curves added to the Data tab ({text})', 8000)
 
     def _on_kk_requested(self, slot: int, Z: int, shell: str):
         label = f'Element {slot + 1}'

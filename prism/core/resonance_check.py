@@ -49,6 +49,7 @@ class SampleSet:
     q: list = field(default_factory=list)
     I: list = field(default_factory=list)
     sigma: list = field(default_factory=list)
+    files: list = field(default_factory=list)       # path of every energy file
 
 
 @dataclass
@@ -111,7 +112,7 @@ def load_folder(path: str | Path) -> FolderData:
                 notes.append(f'{f.name}: no #Energy header, skipped')
                 continue
             E.append(meta['Energy']); CF.append(meta.get('CF', np.nan)); TH.append(meta.get('Thickness', np.nan))
-            S.q.append(q); S.I.append(I); S.sigma.append(s)
+            S.q.append(q); S.I.append(I); S.sigma.append(s); S.files.append(str(f))
         S.E, S.CF, S.thickness = np.array(E), np.array(CF), np.array(TH)
         if len(E) >= 3:
             samples[d.name] = S
@@ -556,3 +557,43 @@ def cross_sample_check(fd: FolderData, Z: int, q_range, norm_band, sel_name: str
                        'Exclude these q bins, and record the direct-beam position at every energy.')
     return Finding('info', 'Strongest change differs between samples', txt +
                    '  The slopes differ between samples: compare them with the resonant loading of each.')
+
+
+# ───────────────────────────── corrected data for the Data tab ─────────────────────────────
+SCALE_MODES = {
+    'match': 'Match in the scale band (removes the energy dependence)',
+    'cf':    'GC factor CF only (as exported)',
+    'none':  'No scale correction',
+}
+
+
+def corrected_datasets(S: SampleSet, scale: np.ndarray | None, mode: str = 'match') -> list[dict]:
+    """Full curves of one sample as Data-tab datasets, I -> I * CF_E / thickness.
+
+    mode 'match': CF_E = C / scale_E, i.e. every energy is divided by its own scale found in the
+                  signal-free band, and put on an absolute scale by C = median(CF * scale)
+                  (C = 1 when the files carry no CF);
+    mode 'cf'   : CF_E from the file headers (the GC normalisation alone);
+    mode 'none' : CF_E = 1.
+    The dataset keeps CF and Thickness, so the Data tab can still edit them or reload from a saved list."""
+    n = len(S.E)
+    th = np.where(np.isfinite(S.thickness) & (S.thickness > 0), S.thickness, 1.0)
+    cf = np.where(np.isfinite(S.CF) & (S.CF > 0), S.CF, np.nan)
+    if mode == 'match':
+        if scale is None:
+            raise ValueError('scale factors are needed for mode "match"')
+        C = float(np.nanmedian(cf * scale)) if np.isfinite(cf).any() else 1.0
+        cfe = C / np.asarray(scale, float)
+    elif mode == 'cf':
+        cfe = np.where(np.isfinite(cf), cf, 1.0)
+    else:
+        cfe = np.ones(n)
+    out = []
+    for k in range(n):
+        f = cfe[k] / th[k]
+        q, I, sg = S.q[k], S.I[k] * f, S.sigma[k] * f
+        m = (q > 0) & (I > 0) & (sg > 0)
+        out.append(dict(q=q[m], I=I[m], sigma=sg[m], energy=float(S.E[k]),
+                        path=S.files[k] if k < len(S.files) else S.path, time=None,
+                        CF=float(cfe[k]), Thickness=float(th[k]), meta_found=['CF', 'Thickness']))
+    return out

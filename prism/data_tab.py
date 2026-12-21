@@ -493,6 +493,20 @@ class DataTab(QWidget):
         self._table.blockSignals(False)
         self._on_selection_changed()
 
+    def add_datasets(self, datasets: list[dict]) -> int:
+        """Add ready-made datasets (e.g. from the Resonance check tab) as one new set."""
+        n = 0
+        for ds in datasets:
+            ds = dict(ds)
+            ds['active'] = True
+            ds['group'] = self._next_group
+            self._datasets.append(ds)
+            n += 1
+        if n:
+            self._next_group += 1
+            self._sort_and_emit()
+        return n
+
     def _remove_selected(self):
         rows = sorted({idx.row() for idx in self._table.selectedIndexes()},
                       reverse=True)
