@@ -66,3 +66,23 @@ def test_element_edge_calculate_is_manual():
     assert len(dt._elem_fp[0]) == 4
     dt._table.selectRow(0)                                       # follows the selection
     assert len(dt._elem_fp[0]) == 1
+
+
+def test_color_button_matches_plot_and_can_change_it(monkeypatch):
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QColorDialog
+    dt = _tab()
+    for row in range(4):
+        btn = dt._table.cellWidget(row, dt._COL_COLOR)
+        cur = dt._curves[row].opts['pen'].color()
+        assert btn._rgb == (cur.red(), cur.green(), cur.blue())
+    monkeypatch.setattr(QColorDialog, 'getColor', lambda *a, **k: QColor(10, 20, 30))
+    dt._table.cellWidget(2, dt._COL_COLOR).click()
+    cur = dt._curves[2].opts['pen'].color()
+    assert (cur.red(), cur.green(), cur.blue()) == (10, 20, 30)
+    assert dt._table.cellWidget(2, dt._COL_COLOR)._rgb == (10, 20, 30)
+    brushes = {tuple(getattr(it.opts['brush'].color(), n)() for n in ('red', 'green', 'blue'))
+               for it in dt._slice_items[0] if type(it).__name__ == 'ScatterPlotItem'}
+    assert (10, 20, 30) in brushes or not dt._slice_items[0]
+    dt._table.selectRow(0)                      # colours survive a rebuild
+    assert dt._datasets[2]['color'] == (10, 20, 30)

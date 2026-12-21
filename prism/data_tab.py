@@ -47,15 +47,16 @@ class DataTab(QWidget):
     kk_requested     = pyqtSignal(int, int, str)   # element slot, Z, shell -> open f'/f'' tab
 
     # Column indices (rows are selected to choose what is analysed)
-    _COL_GROUP  = 0
-    _COL_ENERGY = 1
-    _COL_CF     = 2
-    _COL_THICK  = 3
-    _COL_QRANGE = 4
-    _COL_NPTS   = 5
-    _COL_SNR    = 6
-    _COL_FILE   = 7
-    COLS = ['Set', 'Energy (keV)', 'CF', 'Thickness', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
+    _COL_COLOR  = 0        # colour button: curve / slice-point colour of the dataset
+    _COL_GROUP  = 1
+    _COL_ENERGY = 2
+    _COL_CF     = 3
+    _COL_THICK  = 4
+    _COL_QRANGE = 5
+    _COL_NPTS   = 6
+    _COL_SNR    = 7
+    _COL_FILE   = 8
+    COLS = ['Color', 'Set', 'Energy (keV)', 'CF', 'Thickness', 'q range (Å⁻¹)', 'N pts', 'σ/I', 'File']
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -235,6 +236,7 @@ class DataTab(QWidget):
         self._table = QTableWidget(0, len(self.COLS))
         self._table.setHorizontalHeaderLabels(self.COLS)
         hdr = self._table.horizontalHeader()
+        hdr.setSectionResizeMode(self._COL_COLOR,  QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_GROUP,  QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_ENERGY, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self._COL_CF,     QHeaderView.ResizeMode.ResizeToContents)
@@ -1257,7 +1259,8 @@ class DataTab(QWidget):
         if n != len(self._slice_panels):
             self._rebuild_slice_panels(n)
 
-        total = len(active)
+        total = len(self._datasets)
+        pos = {id(d): j for j, d in enumerate(self._datasets)}   # colour = table row, as in the plot
         logy = self._chk_slice_logy.isChecked()
         for panel_idx, (elem_i, fp_arr) in enumerate(panel_elems):
             pw = self._slice_panels[panel_idx]
@@ -1296,8 +1299,7 @@ class DataTab(QWidget):
                 sig_at_q = float(np.interp(q_val, ds['q'], ds['sigma']))
                 if I_at_q <= 0:
                     continue
-                t   = k / max(total - 1, 1)
-                col = pg.mkColor(*_energy_color(t))
+                col = pg.mkColor(*self._ds_color(ds, pos[id(ds)], total))
                 # pyqtgraph log mode does not transform scatter/error-bar items: give them
                 # log10 values, which the log axis labels as 10^value
                 y_plot = np.log10(I_at_q) if logy else I_at_q
@@ -1334,10 +1336,10 @@ class DataTab(QWidget):
         qrange = f"{ds['q'].min():.4f}–{ds['q'].max():.4f}"
         snr    = float(np.median(ds['sigma'] / np.maximum(ds['I'], 1e-30)))
 
-        for col, val in enumerate([f"{ds.get('group', 0)}", e_str, f"{ds.get('CF', 1.0):g}", f"{ds.get('Thickness', 1.0):g}",
+        for col, val in enumerate(['', f"{ds.get('group', 0)}", e_str, f"{ds.get('CF', 1.0):g}", f"{ds.get('Thickness', 1.0):g}",
                                     qrange, str(len(ds['q'])), f'{snr:.3f}',
                                     Path(ds['path']).name + (f"  [frame {ds['frame']}]" if ds.get('frame') is not None else '')],
-                                   start=self._COL_GROUP):
+                                   start=self._COL_COLOR):
             it = QTableWidgetItem(val)
             it.setToolTip(str(ds['path']) +
                           (f"\nframe {ds['frame']}" if ds.get('frame') is not None else ''))
@@ -1349,7 +1351,13 @@ class DataTab(QWidget):
             self._table.item(r, self._COL_ENERGY).setBackground(QColor('#ffe066'))
 
         # Plot curve
-        rgb = self._row_color(idx, total)
+        rgb = self._ds_color(ds, idx, total)
+        btn = QPushButton()
+        btn.setFixedSize(34, 20)
+        btn.setToolTip('Colour of this dataset in the plots - click to change it')
+        btn.clicked.connect(lambda _=False, d=ds: self._pick_color(d))
+        self._table.setCellWidget(r, self._COL_COLOR, btn)
+        self._style_color_button(btn, rgb)
         col_obj = pg.mkColor(*rgb)
         mask = ds['I'] > 0
         c = self._pw.plot(
@@ -1359,12 +1367,41 @@ class DataTab(QWidget):
         )
         self._curves.append(c)
 
+    def _ds_color(self, ds: dict, idx: int, total: int) -> tuple[int, int, int]:
+        """User-chosen colour of a dataset, else the energy-ordered default."""
+        c = ds.get('color')
+        return tuple(int(v) for v in c) if c else self._row_color(idx, total)
+
+    @staticmethod
+    def _style_color_button(btn: QPushButton, rgb):
+        btn._rgb = tuple(rgb)
+        btn.setStyleSheet(f'QPushButton {{ background-color: rgb{tuple(rgb)}; '
+                          'border: 1px solid #888; border-radius: 3px; }')
+
+    def _pick_color(self, ds: dict):
+        from PyQt6.QtWidgets import QColorDialog
+        k = next((j for j, d in enumerate(self._datasets) if d is ds), None)
+        if k is None:
+            return
+        cur = self._ds_color(ds, k, len(self._datasets))
+        c = QColorDialog.getColor(QColor(*cur), self, 'Plot colour of this dataset')
+        if not c.isValid():
+            return
+        ds['color'] = (c.red(), c.green(), c.blue())
+        self._recolor_curves()
+        q = self._q_grid()
+        if q is not None:
+            self._update_stuhr_slice(q[max(0, min(self._sl_q.value(), len(q) - 1))])
+
     def _recolor_curves(self):
         """Recolor all curves after an energy edit changes sort order."""
         total = len(self._curves)
         for i, (ds, c) in enumerate(zip(self._datasets, self._curves)):
-            rgb = self._row_color(i, total)
+            rgb = self._ds_color(ds, i, total)
             c.setPen(pg.mkPen(pg.mkColor(*rgb), width=1.5))
+            btn = self._table.cellWidget(i, self._COL_COLOR)
+            if btn is not None:
+                self._style_color_button(btn, rgb)
 
     def _save_filelist(self):
         import json
@@ -1389,6 +1426,7 @@ class DataTab(QWidget):
                     'Thickness': ds.get('Thickness', 1.0),
                     'active': bool(ds.get('active', True)),
                     'group': ds.get('group', 0),
+                    'color': ds.get('color'),
                 }
                 for ds in self._datasets
             ],
@@ -1478,6 +1516,8 @@ class DataTab(QWidget):
                 ds['active'] = bool(entry.get('active', True))
                 g = int(entry.get('group', 0))
                 ds['group'] = base + g
+                if entry.get('color'):
+                    ds['color'] = tuple(entry['color'])
                 top = max(top, g)
                 self._datasets.append(ds)
             except Exception as e:

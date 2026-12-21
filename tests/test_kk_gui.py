@@ -283,7 +283,7 @@ def test_console_tab(win, app, tmp_path):
 def test_row_selection_chooses_datasets(win):
     dt = win._data_tab
     n = len(dt._datasets)
-    assert n >= 5 and dt._table.columnCount() == 8
+    assert n >= 5 and dt._table.columnCount() == 9
     assert len(dt.energies()) == n                      # nothing selected -> all used
     dt._table.selectRow(1)
     sm, md = dt._table.selectionModel(), dt._table.model()
