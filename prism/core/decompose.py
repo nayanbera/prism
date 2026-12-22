@@ -20,6 +20,21 @@ from numpy.linalg import lstsq, inv
 from scipy.optimize import lsq_linear, minimize, least_squares
 
 
+# Optional progress hook: the GUI sets a callable that is called once per solved q point.
+_progress_cb = None
+
+
+def set_progress_callback(cb) -> None:
+    """cb() is called after every q point of the heavy per-q loops (None disables)."""
+    global _progress_cb
+    _progress_cb = cb
+
+
+def _tick() -> None:
+    if _progress_cb is not None:
+        _progress_cb()
+
+
 def build_A(fp: np.ndarray, fpp: np.ndarray) -> np.ndarray:
     """(N_E × 3) design matrix: columns [1, 2f', f'²+f''²]."""
     return np.column_stack([np.ones(len(fp)), 2.0 * fp, fp**2 + fpp**2])
@@ -419,10 +434,12 @@ def decompose(
         sig = np.maximum(sigma_matrix[:, j], 1e-30)
         if ima:
             parts[:, j], errs[:, j] = solve_partials(A, I_matrix[:, j], sig, method, ima=True)
+            _tick()
             continue
         sol, e = _solve(A, I_matrix[:, j], 1.0 / sig, method, lb, cs)
         parts[:, j] = sol
         errs[:, j]  = e
+        _tick()
     return parts[0], parts[1], parts[2], errs[0], errs[1], errs[2]
 
 
@@ -493,6 +510,7 @@ def decompose_difference(
                         [-np.inf, 0.0] if nonneg else None)
         parts[:, j] = sol
         errs[:, j]  = e
+        _tick()
 
     return parts[0], parts[1], errs[0], errs[1]
 
@@ -646,6 +664,7 @@ def _ima_per_edge(A_ext, I_use, sig_use, names, N_elem, unique_groups, edge_grou
             if 0 <= gi < N_elem:
                 c[gi] = level + (0.0 if k == 0 else d[k - 1])
         C_local[:, qi] = c
+        _tick()
 
 
 def decompose_multi_per_edge(
@@ -742,6 +761,7 @@ def decompose_multi_per_edge(
             parts[MM_idx,    j] = sol[0]; errs[MM_idx,    j] = e[0]
             parts[RM_idx[0], j] = sol[1]; errs[RM_idx[0], j] = e[1]
             parts[RR_idx[0], j] = sol[2]; errs[RR_idx[0], j] = e[2]
+            _tick()
         C_local = parts[[MM_idx], :]
         return {'names': names, 'partials': parts, 'errors': errs, 'C_local': C_local}
 
@@ -787,6 +807,7 @@ def decompose_multi_per_edge(
         for c, (i, j) in enumerate(cross_pairs):
             parts[RC_idx[(i, j)], qi] = sol[N_groups + 2*N_elem + c]
             errs[RC_idx[(i, j)],  qi] = e[N_groups + 2*N_elem + c]
+        _tick()
 
     # I_MM: weighted mean of (data − physical column contributions) over ALL energies.
     # Using the per-edge indicator mean would absorb cross-term means into C_local[i],
@@ -848,6 +869,7 @@ def _ima_direct(A, I_use, sig_use, names, n_elem, method, parts, errs, rho=None)
                                    pairs, n_elem + 1, st, ols=ols,
                                    c=_ima_coeffs(pairs, None if rho is None else rho[j]))
         parts[:, j], errs[:, j], prev = p, e, F
+        _tick()
 
 
 def decompose_multi(
@@ -906,6 +928,7 @@ def decompose_multi(
         sol, e = _solve(A, I_use[:, j], 1.0 / sig, method, lb, cs)
         parts[:, j] = sol
         errs[:, j]  = e
+        _tick()
     return {'names': names, 'partials': parts, 'errors': errs}
 
 

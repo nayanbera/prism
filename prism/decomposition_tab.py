@@ -12,12 +12,13 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QPushButton,
     QLabel, QCheckBox, QSplitter, QComboBox, QTabWidget, QFileDialog,
-    QSizePolicy, QGridLayout, QDoubleSpinBox,
+    QSizePolicy, QGridLayout, QDoubleSpinBox, QProgressBar, QApplication,
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QEventLoop
 import pyqtgraph as pg
 
 from .core.crosshair import add_crosshair
+from .core.decompose import set_progress_callback
 from .core.decompose import (
     decompose, decompose_difference, stuhrmann_analysis, condition_number,
     cauchy_schwarz_ratio, solve_partials,
@@ -206,6 +207,22 @@ class DecompositionTab(QWidget):
                                        QSizePolicy.Policy.Preferred)
         top.addWidget(self._lbl_status)
         lay.addLayout(top)
+
+        # progress of the decomposition: bar + elapsed / remaining time
+        prog = QHBoxLayout()
+        self._prog = QProgressBar()
+        self._prog.setRange(0, 100)
+        self._prog.setFixedWidth(320)
+        self._prog.setTextVisible(True)
+        self._prog.setFormat('%p %')
+        self._lbl_eta = QLabel('')
+        prog.addWidget(self._prog)
+        prog.addWidget(self._lbl_eta)
+        prog.addStretch()
+        lay.addLayout(prog)
+        self._prog.setVisible(False)
+        self._prog_total, self._prog_done = 1, 0
+        self._prog_t0 = self._prog_last = 0.0
 
         # ── Cross-edge normalisation row (hidden until checkbox is ticked) ──────
         from PyQt6.QtWidgets import QDoubleSpinBox as _BSPIN, QFrame
@@ -786,6 +803,49 @@ class DecompositionTab(QWidget):
         self._beta_hint.setStyleSheet('color: #aed581; font-size: 11px;')
 
     # ── Slots ─────────────────────────────────────────────────────────────────
+    # ── progress ──────────────────────────────────────────────────────────────
+    def _progress_start(self, total: int):
+        import time
+        self._prog_total, self._prog_done = max(int(total), 1), 0
+        self._prog_t0 = self._prog_last = time.perf_counter()
+        self._prog.setValue(0)
+        self._prog.setFormat('%p %')
+        self._prog.setVisible(True)
+        self._lbl_eta.setText('starting…')
+        self._btn_run.setEnabled(False)
+        set_progress_callback(self._progress_tick)
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def _progress_tick(self):
+        import time
+        self._prog_done += 1
+        now = time.perf_counter()
+        if now - self._prog_last < 0.04 and self._prog_done < self._prog_total:
+            return                                   # repaint at most ~25 times a second
+        self._prog_last = now
+        frac = min(self._prog_done / self._prog_total, 1.0)
+        el = now - self._prog_t0
+        self._prog.setValue(int(100 * frac))
+        left = el * (1 - frac) / frac if frac > 0 else 0.0
+        self._lbl_eta.setText(f'elapsed {el:.1f} s  ·  about {left:.1f} s left')
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def _progress_end(self, ok: bool = True):
+        import time
+        set_progress_callback(None)
+        el = time.perf_counter() - self._prog_t0
+        if ok:
+            self._prog.setValue(100)
+        self._lbl_eta.setText(f'finished in {el:.1f} s' if ok else f'stopped after {el:.1f} s')
+        self._btn_run.setEnabled(True)
+        self.last_run_seconds = el
+
+    def _passes(self, n_elems: int, diff_mode: bool, ima: bool) -> int:
+        """Number of times the per-q loop runs (for the expected total of the progress bar)."""
+        if diff_mode or n_elems <= 1:
+            return 1
+        return 2 if ima else 1          # multi-element per-edge fit, plus the IMA pass
+
     def _run(self):
         if self._q is None or self._fp is None:
             self._lbl_status.setText('Missing data or f\'/f\'\'')
@@ -825,6 +885,7 @@ class DecompositionTab(QWidget):
             return
 
         self._lbl_status.setText('Running…')
+        self._progress_start(len(q) * self._passes(n_elems, diff_mode, ima))
         try:
             if diff_mode:
                 I_RM, I_RR, s_RM, s_RR = decompose_difference(
@@ -844,8 +905,10 @@ class DecompositionTab(QWidget):
                 multi_result, beta_opt = d['multi'], d['beta']
                 edge_groups, edge_groups_all = d['edge_groups'], d['edge_groups_all']
         except Exception as e:
+            self._progress_end(ok=False)
             self._lbl_status.setText(f'Error: {e}')
             return
+        self._progress_end()
 
         # Cauchy-Schwarz diagnostic (direct mode only).  Enforcement, if requested,
         # already happened inside the constrained solve.

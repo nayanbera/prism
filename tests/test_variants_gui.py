@@ -83,3 +83,26 @@ def test_mismatched_elements_do_not_raise():
     t._run(); t._run_compare()
     assert 'Mismatch' in t._lbl_status.text()
     assert 'different numbers of energies' in t._lbl_cmp.text()
+
+
+def test_decomposition_progress_bar_counts_every_q_point():
+    t = _loaded_tab()
+    from prism.core import decompose as dc
+    totals, ticks = [], []
+    orig_start, orig_tick = t._progress_start, t._progress_tick
+    t._progress_start = lambda total: (totals.append(total), orig_start(total))
+    t._progress_tick = lambda: (ticks.append(1), orig_tick())      # looked up again when the run starts
+    t._run()
+    assert totals == [30] and len(ticks) == 30                      # 30 q points, one pass
+    assert t._prog.value() == 100
+    assert 'finished in' in t._lbl_eta.text()
+    assert t._btn_run.isEnabled() and dc._progress_cb is None and t.last_run_seconds >= 0
+
+
+def test_progress_bar_resets_after_error(monkeypatch):
+    t = _loaded_tab()
+    from prism.core import decompose as dc
+    monkeypatch.setattr(t, '_direct_partials', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
+    t._run()
+    assert 'Error: boom' in t._lbl_status.text()
+    assert t._btn_run.isEnabled() and dc._progress_cb is None and 'stopped' in t._lbl_eta.text()
