@@ -357,7 +357,12 @@ class DecompositionTab(QWidget):
         iq_split.addWidget(self._pw_iq)
         iq_split.addWidget(self._pw_cs)
         iq_split.setSizes([340, 130])
-        inner.addTab(iq_split, 'Partial I(q)')
+        # vertical q markers (driven by the q slider of the Partials · Stuhrmann tab)
+        _vpen = pg.mkPen('#ffffff', width=1.5, style=pg.QtCore.Qt.PenStyle.DashLine)
+        self._iq_vline = pg.InfiniteLine(angle=90, movable=False, pen=_vpen)
+        self._cs_vline = pg.InfiniteLine(angle=90, movable=False, pen=_vpen)
+        self._pw_iq.addItem(self._iq_vline)
+        self._pw_cs.addItem(self._cs_vline)
 
         # ── Compare variants: all constraint options side by side ─────────────
         cw = QWidget()
@@ -433,7 +438,11 @@ class DecompositionTab(QWidget):
         self._chk_st_logq = QCheckBox('Log q')
         self._chk_st_logq.setChecked(True)
         self._chk_st_logq.toggled.connect(self._on_st_logq_toggled)
-        for w in (self._chk_stuhr_log, self._chk_st_logi, self._chk_st_logq):
+        self._chk_st_showwf = QCheckBox('Show I(q,E) panel')
+        self._chk_st_showwf.setChecked(True)
+        self._chk_st_showwf.toggled.connect(lambda v: self._pw_st_wf.setVisible(v))
+        for w in (self._chk_stuhr_log, self._chk_st_logi, self._chk_st_logq,
+                  self._chk_st_showwf):
             st_ctrl.addWidget(w)
         st_ctrl.addStretch()
         slay.addLayout(st_ctrl)
@@ -453,10 +462,13 @@ class DecompositionTab(QWidget):
         self._pw_st_wf.addItem(self._st_vline)
         st_split.addWidget(self._pw_st_wf)
 
+        # Middle: the decomposed partials (and C-S check) — same q marker as the others
+        st_split.addWidget(iq_split)
+
         # Right: vertical splitter of per-element Stuhrmann panels
         self._stuhr_right_split = QSplitter(Qt.Orientation.Vertical)
         st_split.addWidget(self._stuhr_right_split)
-        st_split.setSizes([500, 500])
+        st_split.setSizes([360, 420, 360])
         slay.addWidget(st_split, 1)
 
         # Q slider
@@ -476,7 +488,8 @@ class DecompositionTab(QWidget):
 
         self._stuhr_items: list = []
         self._stuhr_panel_crosshairs: list = []
-        inner.addTab(stw, 'Stuhrmann')
+        inner.insertTab(0, stw, 'Partials · Stuhrmann')
+        inner.setCurrentIndex(0)
 
         self._coord_lbl = QLabel()
         self._coord_lbl.setStyleSheet('font-family: monospace; color: #555555;')
@@ -641,127 +654,229 @@ class DecompositionTab(QWidget):
         for curve in self._ref_iq_curves.values():
             curve.setVisible(visible)
 
-    def _run_lp_bounds(self):
-        """Compute upper/lower bounds on I_RiRi at every q via linear programming.
+    def _lp_conditions(self) -> dict:
+        diff = self._chk_diff.isChecked()
+        cs = self._chk_cs_enforce.isChecked() and not diff
+        return dict(diff=diff, method=self._combo_method.currentText(),
+                    nonneg=self._chk_nonneg.isChecked() or cs,
+                    cs=cs, ima=self._chk_ima.isChecked() and not diff)
 
-        For each element i and each q, solve:
-            max/min  I_RiRi
-            s.t.     |A·x - I_meas| ≤ k·σ  (adaptive k)
-                     I_MM ≥ 0,  all I_RkRk ≥ 0,  I_RiRi ≥ I_RiM²/I_MM  (CS floor)
+    def _run_lp_bounds(self):
+        """Bounds on I_RiRi(q) for the conditions currently selected in the top row.
+
+        Every q: the largest / smallest I_RR whose model reproduces all measured intensities
+        within k·σ (k adaptive, ≥ 1).  The same model, q range and options as Run:
+          · difference mode  → ΔI model (I_RM, I_RR), I_RR ≥ 0 if the box is ticked
+          · direct mode      → I_MM, I_RM, I_RR (multi-element: per-edge offsets, β, cross terms)
+          · I_MM, I_RR ≥ 0   → non-negativity bounds        · Enforce C-S → I_RR ≥ I_RM²/I_MM
+          · IMA              → I_RM² = I_MM·I_RR (non-linear; scanned on a grid, one element)
+          · WLS / OLS        → per-energy σ, or one common σ per q (median) for OLS
         """
         from scipy.optimize import linprog
-        from .core.decompose import build_A_multi, partial_names_multi
-
-        if self._result is None or self._result.get('diff_mode', False):
-            self._lbl_status.setText('LP bounds: direct mode only — run decomposition first')
+        from .core.decompose import (build_A, build_A_multi, build_A_diff,
+                                     partial_names_multi)
+        if self._q is None or self._I_matrix is None or self._fp is None:
+            self._lbl_status.setText('LP bounds: load ≥ 3 curves and f′/f″ first')
             return
+        if not self._energies_consistent():
+            self._lbl_status.setText("LP bounds: f'/f'' and the data have different numbers of "
+                                     'energies — reselect the rows in the Data tab')
+            return
+        cond = self._lp_conditions()
+        diff, method, nonneg, use_cs, ima = (cond[k] for k in ('diff', 'method', 'nonneg', 'cs', 'ima'))
+        qmask = (self._q >= self._spin_qmin.value()) & (self._q <= self._spin_qmax.value())
+        q, I_mat, sig_mat = self._q[qmask], self._I_matrix[:, qmask], self._sig[:, qmask]
+        NQ = len(q)
+        if NQ < 3:
+            self._lbl_status.setText('q range too narrow — no data points')
+            return
+        r = self._result if (self._result is not None and len(self._result['q']) == NQ
+                             and np.allclose(self._result['q'], q)) else None
 
-        r       = self._result
-        q       = r['q']
-        I_mat   = r['I_raw']
-        sig_mat = r['sig_raw']
-        NQ      = len(q)
-
-        elems   = self._elements if self._elements else \
-                  [{'fp': self._fp, 'fpp': self._fpp}]
+        elems = self._elements if self._elements else [{'fp': self._fp, 'fpp': self._fpp}]
         n_elems = len(elems)
+        pairs = [(np.asarray(e['fp'], float), np.asarray(e['fpp'], float)) for e in elems]
+        fp0, fpp0 = pairs[0]
 
-        if n_elems == 1:
-            fp  = elems[0].get('fp', self._fp)
-            fpp = elems[0].get('fpp', self._fpp)
-            A      = np.column_stack([np.ones(len(fp)), 2*fp, fp**2 + fpp**2])
-            names  = ['I_MM', 'I_R1M', 'I_R1R1']
+        # ── model: design matrix A, data rows, indices of the I_RR columns ───────────────
+        out_elems = 1                      # elements whose I_RR band is computed
+        mm_idx, rm_idxs, rr_idxs, off_idx = None, [], [], []
+        mr = r.get('multi') if r else None
+        if diff:
+            ref = self._combo_ref.currentIndex()
+            A, rows = build_A_diff(fp0, fpp0, ref)
+            rm_idxs, rr_idxs = [0], [1]
+            I_use = I_mat[rows] - I_mat[ref]
+            S_use = np.sqrt(sig_mat[rows] ** 2 + sig_mat[ref] ** 2)
+            mode_txt = 'difference'
         else:
-            elem_pairs = [(e['fp'], e['fpp']) for e in elems]
-            A      = build_A_multi(elem_pairs, include_cross=False)
-            names  = partial_names_multi(n_elems, include_cross=False)
-
-        n_cols  = A.shape[1]
-        mm_idx  = names.index('I_MM')
-        rr_idxs = [names.index(f'I_R{i+1}R{i+1}') for i in range(n_elems)]
-        rm_idxs = [names.index(f'I_R{i+1}M')       for i in range(n_elems)]
-
-        # WLS estimates for CS floor
-        mr      = r.get('multi')
-        mr_parts = mr['partials'] if mr is not None else None
-        mr_names = mr['names']    if mr is not None else names
-
-        # Variable bounds template: I_MM ≥ 0, all I_RkRk ≥ 0, others free
+            groups = None
+            if n_elems > 1:
+                groups = (r.get('edge_groups_all') if r else None)
+                if groups is None:
+                    groups = self._edge_groups(pairs, n_elems)
+            beta = r.get('beta') if r else None
+            I_use, S_use = I_mat, sig_mat
+            if n_elems > 1 and beta is not None and groups is not None and len(beta) > 1:
+                sc = np.asarray(beta)[groups]
+                I_use, S_use = I_mat / sc[:, None], sig_mat / sc[:, None]
+            ug = np.unique(groups) if groups is not None else []
+            if n_elems > 1 and len(ug) > 1:
+                if ima:
+                    self._lbl_status.setText('LP bounds: IMA bounds are available for a single '
+                                             'resonant element / single edge only')
+                    return
+                n_g = len(ug)
+                names = partial_names_multi(n_elems, True)
+                phys = build_A_multi(pairs, include_cross=True)[:, 1:]    # drop the I_MM column
+                ind = np.zeros((len(fp0), n_g))
+                for k, g in enumerate(ug):
+                    ind[groups == g, k] = 1.0
+                A = np.hstack([ind, phys])
+                off_idx = list(range(n_g))
+                rm_idxs = [n_g + i for i in range(n_elems)]
+                rr_idxs = [n_g + n_elems + i for i in range(n_elems)]
+                out_elems = n_elems
+                mode_txt = f'direct, {n_elems} elements, {n_g} edge offsets'
+            else:
+                A = build_A(fp0, fpp0)
+                mm_idx, rm_idxs, rr_idxs = 0, [1], [2]
+                mode_txt = 'direct' + (', element 1 only' if n_elems > 1 else '')
+        n_cols = A.shape[1]
+        NE = A.shape[0]
         base_bounds = [(None, None)] * n_cols
-        base_bounds[mm_idx] = (0, None)
-        for rr_idx in rr_idxs:
-            base_bounds[rr_idx] = (0, None)
+        if nonneg:
+            if mm_idx is not None:
+                base_bounds[mm_idx] = (0, None)
+            for k in off_idx:
+                base_bounds[k] = (0, None)
+            for k in rr_idxs:
+                base_bounds[k] = (0, None)
 
-        all_lo = [np.full(NQ, np.nan) for _ in range(n_elems)]
-        all_hi = [np.full(NQ, np.nan) for _ in range(n_elems)]
-
+        all_lo = [np.full(NQ, np.nan) for _ in range(out_elems)]
+        all_hi = [np.full(NQ, np.nan) for _ in range(out_elems)]
+        self._progress_start(NQ)
         self._lbl_status.setText('Running LP bounds…')
-        for j in range(NQ):
-            I_meas = I_mat[:, j]
-            sigma  = np.maximum(sig_mat[:, j], 1e-30)
-            w      = 1.0 / sigma
-            sol, *_ = np.linalg.lstsq(A * w[:, None], I_meas * w, rcond=None)
-            k_j    = max(1.0, np.abs((A @ sol - I_meas) / sigma).max()) * 1.05
-            A_ub   = np.vstack([A, -A])
-            b_ub   = np.concatenate([I_meas + k_j*sigma, -(I_meas - k_j*sigma)])
+        try:
+            for j in range(NQ):
+                I_meas = I_use[:, j]
+                sigma = np.maximum(S_use[:, j], 1e-30)
+                if method == 'OLS':
+                    sigma = np.full(NE, max(float(np.median(sigma)), 1e-30))
+                w = 1.0 / sigma
+                if ima:
+                    lo, hi = self._ima_rr_bounds(I_meas, sigma, fp0, fpp0)
+                    all_lo[0][j], all_hi[0][j] = lo, hi
+                    self._progress_tick()
+                    continue
+                sol, *_ = np.linalg.lstsq(A * w[:, None], I_meas * w, rcond=None)
+                k_j = max(1.0, np.abs((A @ sol - I_meas) / sigma).max()) * 1.05
+                A_ub = np.vstack([A, -A])
+                b_ub = np.concatenate([I_meas + k_j * sigma, -(I_meas - k_j * sigma)])
+                for ei, rr_idx in enumerate(rr_idxs[:out_elems]):
+                    var_bounds = list(base_bounds)
+                    if use_cs:
+                        if mr is not None and not diff:
+                            RM_w = float(mr['partials'][mr['names'].index(f'I_R{ei + 1}M'), j])
+                            MM_w = float(mr['partials'][mr['names'].index('I_MM'), j])
+                        elif mm_idx is not None:
+                            RM_w, MM_w = float(sol[rm_idxs[ei]]), float(sol[mm_idx])
+                        else:
+                            RM_w, MM_w = float(sol[rm_idxs[ei]]), float(np.mean(sol[off_idx]))
+                        var_bounds[rr_idx] = (max(0.0, RM_w ** 2 / max(abs(MM_w), 1e-30)), None)
+                    c_lo = [0.0] * n_cols; c_lo[rr_idx] = 1.0
+                    c_hi = [0.0] * n_cols; c_hi[rr_idx] = -1.0
+                    res_lo = linprog(c_lo, A_ub=A_ub, b_ub=b_ub, bounds=var_bounds, method='highs')
+                    res_hi = linprog(c_hi, A_ub=A_ub, b_ub=b_ub, bounds=var_bounds, method='highs')
+                    if res_lo.status == 0:
+                        all_lo[ei][j] = res_lo.fun
+                    if res_hi.status == 0:
+                        all_hi[ei][j] = -res_hi.fun
+                self._progress_tick()
+        except Exception as e:
+            self._progress_end(ok=False)
+            self._lbl_status.setText(f'LP bounds error: {e}')
+            return
+        self._progress_end()
 
-            for elem_i, rr_idx in enumerate(rr_idxs):
-                # CS floor for this element using WLS estimates
-                if mr_parts is not None:
-                    I_RiM_w = float(mr_parts[mr_names.index(f'I_R{elem_i+1}M'), j])
-                    I_MM_w  = float(mr_parts[mr_names.index('I_MM'), j])
-                else:
-                    I_RiM_w = float(r['I_RM'][j])
-                    I_MM_w  = float(r['I_MM'][j])
-                cs_lo = I_RiM_w**2 / max(abs(I_MM_w), 1e-30)
-
-                var_bounds = list(base_bounds)
-                var_bounds[rr_idx] = (max(0.0, cs_lo), None)
-
-                c_lo = [0.0] * n_cols; c_lo[rr_idx] =  1.0
-                c_hi = [0.0] * n_cols; c_hi[rr_idx] = -1.0
-
-                res_lo = linprog(c_lo, A_ub=A_ub, b_ub=b_ub, bounds=var_bounds, method='highs')
-                res_hi = linprog(c_hi, A_ub=A_ub, b_ub=b_ub, bounds=var_bounds, method='highs')
-                if res_lo.status == 0:
-                    all_lo[elem_i][j] = res_lo.fun
-                if res_hi.status == 0:
-                    all_hi[elem_i][j] = -res_hi.fun
-
-        # Remove old extra bands for elements 1+
         for item in getattr(self, '_extra_lp_items', []):
             try:
                 self._pw_iq.removeItem(item)
             except Exception:
                 pass
         self._extra_lp_items = []
-
         lp_colors = ['#ff4444', '#FF9800', '#9C27B0']
-
-        # Element 0: existing curves
-        valid0  = np.isfinite(all_lo[0]) & np.isfinite(all_hi[0]) & (all_hi[0] > 0)
-        self._curve_lp_lo.setData(q[valid0], np.maximum(all_lo[0][valid0], 1e-12))
+        lo_f = lambda a: np.maximum(a, 1e-12) if self._chk_log.isChecked() else a
+        valid0 = np.isfinite(all_lo[0]) & np.isfinite(all_hi[0]) & (all_hi[0] > 0)
+        self._curve_lp_lo.setData(q[valid0], lo_f(all_lo[0][valid0]))
         self._curve_lp_hi.setData(q[valid0], all_hi[0][valid0])
-
-        # Elements 1+: create new curves
-        for elem_i in range(1, n_elems):
-            col   = lp_colors[elem_i % len(lp_colors)]
-            pen   = pg.mkPen(col, width=1, style=pg.QtCore.Qt.PenStyle.DotLine)
-            valid_i = np.isfinite(all_lo[elem_i]) & np.isfinite(all_hi[elem_i]) & (all_hi[elem_i] > 0)
-            lo_i  = np.maximum(all_lo[elem_i][valid_i], 1e-12)
-            hi_i  = all_hi[elem_i][valid_i]
-            c_lo  = self._pw_iq.plot(q[valid_i], lo_i, pen=pen)
-            c_hi  = self._pw_iq.plot(q[valid_i], hi_i, pen=pen,
-                                     name=f'I_R{elem_i+1}R{elem_i+1} LP bounds')
-            r_col = pg.mkColor(col).getRgb()[:3]
-            fill  = pg.FillBetweenItem(c_lo, c_hi, brush=pg.mkBrush(*r_col, 45))
+        for ei in range(1, out_elems):
+            col = lp_colors[ei % len(lp_colors)]
+            pen = pg.mkPen(col, width=1, style=pg.QtCore.Qt.PenStyle.DotLine)
+            v = np.isfinite(all_lo[ei]) & np.isfinite(all_hi[ei]) & (all_hi[ei] > 0)
+            c_lo = self._pw_iq.plot(q[v], lo_f(all_lo[ei][v]), pen=pen)
+            c_hi = self._pw_iq.plot(q[v], all_hi[ei][v], pen=pen,
+                                    name=f'I_R{ei + 1}R{ei + 1} LP bounds')
+            fill = pg.FillBetweenItem(c_lo, c_hi, brush=pg.mkBrush(
+                *pg.mkColor(col).getRgb()[:3], 45))
             self._pw_iq.addItem(fill)
             self._extra_lp_items.extend([c_lo, c_hi, fill])
-
+        self._lp_bounds = dict(q=q, lo=all_lo, hi=all_hi, conditions=cond)
         n_ok = sum(int((np.isfinite(all_lo[i]) & np.isfinite(all_hi[i])).sum())
-                   for i in range(n_elems))
-        self._lbl_status.setText(
-            f'LP bounds done ({n_elems} element(s), {n_ok} feasible q-pts, adaptive-k)')
+                   for i in range(out_elems))
+        flags = [f'{method}', mode_txt]
+        if nonneg:
+            flags.append('I_MM, I_RR ≥ 0')
+        if use_cs:
+            flags.append('C-S floor')
+        if ima:
+            flags.append('IMA')
+        self._lbl_status.setText(f'I_RR bounds done [{", ".join(flags)}] — {n_ok} feasible '
+                                 f'q-points of {NQ * out_elems}')
+
+    @staticmethod
+    def _ima_rr_bounds(I, sigma, fp, fpp):
+        """Range of I_RR = F_R² under I(E) = (F_M + f'·F_R)² + f''²·F_R², F_M ≥ 0, F_R signed,
+        for all (F_M, F_R) reproducing the data within k·σ (k adaptive, ≥ 1).  Grid search with
+        two refinements around the feasible region."""
+        fpp_min = max(float(np.min(np.abs(fpp))), 0.1)
+        top = float(np.max(I + 3 * sigma))
+        if not np.isfinite(top) or top <= 0:
+            return np.nan, np.nan
+        b_hi = np.sqrt(top) / fpp_min
+        a_hi = np.sqrt(top) + float(np.max(np.abs(fp))) * b_hi
+        a_rng, b_rng = (0.0, a_hi), (-b_hi, b_hi)
+        f2 = fp ** 2 + fpp ** 2
+        k = None
+        for it in range(3):
+            a = np.linspace(a_rng[0], a_rng[1], 120)
+            b = np.linspace(b_rng[0], b_rng[1], 240)
+            A_, B_ = np.meshgrid(a, b, indexing='ij')
+            M = np.zeros(A_.shape)
+            for i in range(len(I)):
+                m = np.abs(A_ ** 2 + 2 * fp[i] * A_ * B_ + f2[i] * B_ ** 2 - I[i]) / sigma[i]
+                np.maximum(M, m, out=M)
+            if k is None:
+                k = max(1.0, float(M.min())) * 1.05
+            ok = M <= k
+            if not ok.any():
+                return np.nan, np.nan
+            ia, ib = np.where(ok)
+            da, db = a[1] - a[0], b[1] - b[0]
+            if it == 2:
+                bb = b[ib]
+                lo = 0.0 if (bb.min() <= 0 <= bb.max()) else float(np.min(bb ** 2))
+                return lo, float(np.max(bb ** 2))
+            a_rng = (max(0.0, a[ia].min() - da), a[ia].max() + da)
+            b_rng = (b[ib].min() - db, b[ib].max() + db)
+
+    def _edge_groups(self, pairs, n_elems):
+        """Energy → edge-group assignment (same rule as the decomposition run)."""
+        energies = np.array(self._energies) if self._energies else None
+        if energies is not None and len(energies) == len(pairs[0][0]):
+            meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')} for e in self._elements]
+            return compute_edge_groups_by_energy(meta, energies)
+        return compute_edge_groups(pairs)
 
     # ── Cross-edge normalization helpers ──────────────────────────────────────
     def _on_norm_opt_toggled(self, checked: bool):
@@ -1246,6 +1361,7 @@ class DecompositionTab(QWidget):
         self._pw_iq.setLogMode(x=self._chk_logq.isChecked(),
                                y=self._chk_log.isChecked())
         self._pw_cs.setLogMode(x=self._chk_logq.isChecked(), y=False)
+        self._update_st_vline()
         if self._result is not None:
             self._update_iq_plot()   # PlotCurveItems need manual re-render on log toggle
         else:
@@ -1323,6 +1439,11 @@ class DecompositionTab(QWidget):
             self._st_vline.setPos(np.log10(q_val))
         else:
             self._st_vline.setPos(q_val)
+        # same q on the decomposed-partials plots (their log-q setting is independent)
+        lg = self._chk_logq.isChecked()
+        pos = np.log10(q_val) if lg else q_val
+        self._iq_vline.setPos(pos)
+        self._cs_vline.setPos(pos)
 
     def _on_q_slider(self, idx: int):
         if self._q is None or len(self._q) == 0:
