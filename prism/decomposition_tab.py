@@ -58,6 +58,7 @@ class DecompositionTab(QWidget):
         np.ndarray,   # σ_RR
     )
     variants_done = pyqtSignal(object)   # {variant name: result dict} for the export tab
+    result_stale = pyqtSignal(str)       # '' = results match the loaded data; else why they do not
     reference_loaded = pyqtSignal(
         np.ndarray,   # q
         np.ndarray,   # I_MM
@@ -76,6 +77,8 @@ class DecompositionTab(QWidget):
         self._energies: list[float]       = []
         self._result: dict | None         = None
         self._variants: dict              = {}
+        self._sources: list[str]          = []     # file paths behind the loaded I(q, E)
+        self._stale_reason                = ''
         # Stuhrmann multi-element panel state
         self._stuhr_panels:         list  = []
         self._stuhr_vb_resid:       list  = []
@@ -848,9 +851,11 @@ class DecompositionTab(QWidget):
 
     def _run(self):
         if self._q is None or self._fp is None:
-            self._lbl_status.setText('Missing data or f\'/f\'\'')
+            self._invalidate_results('missing data')
+            self._lbl_status.setText('Missing data or f\'/f\'\' (select ≥ 3 curves and calculate f′/f″)')
             return
         if len(self._fp) != self._I_matrix.shape[0]:
+            self._invalidate_results('f′ / data mismatch')
             self._lbl_status.setText(
                 f'Mismatch: {len(self._fp)} f\' values vs '
                 f'{self._I_matrix.shape[0]} datasets')
@@ -862,6 +867,7 @@ class DecompositionTab(QWidget):
                 'compute f\'/f\'\' for all elements in the Data tab first for multi-element decomp')
 
         if not self._energies_consistent():
+            self._invalidate_results('f′ / data mismatch')
             self._lbl_status.setText(
                 "f'/f'' and the loaded datasets have different numbers of energies — "
                 'reselect the rows in the Data tab (at least 3) and try again')
@@ -906,6 +912,7 @@ class DecompositionTab(QWidget):
                 edge_groups, edge_groups_all = d['edge_groups'], d['edge_groups_all']
         except Exception as e:
             self._progress_end(ok=False)
+            self._invalidate_results('run failed')
             self._lbl_status.setText(f'Error: {e}')
             return
         self._progress_end()
@@ -931,7 +938,13 @@ class DecompositionTab(QWidget):
             beta=beta_opt,        # normalization factors (None if not optimized)
             edge_groups=edge_groups,
             edge_groups_all=edge_groups_all if n_elems > 1 else None,
+            source=self._source_info(
+                dict(mode='difference' if diff_mode else 'direct', method=method,
+                     nonneg=nonneg, cs_enforce=enforce_cs, ima=ima, n_elements=n_elems,
+                     q_range=(float(q[0]), float(q[-1])))),
         )
+        self._stale_reason = ''
+        self.result_stale.emit('')
 
         self._update_iq_plot()
         self._update_stuhrmann()
@@ -1541,8 +1554,60 @@ class DecompositionTab(QWidget):
             lbl.setText(txt)
 
     # ── Public API ────────────────────────────────────────────────────────────
+    def _data_signature(self) -> str:
+        """Fingerprint of everything a decomposition is computed from (I(q,E), σ, energies, f′/f″)."""
+        import hashlib
+        if self._I_matrix is None:
+            return ''
+        h = hashlib.sha1()
+        for a in (self._q, self._I_matrix, self._sig, np.asarray(self._energies, float)):
+            h.update(np.ascontiguousarray(a, dtype=float).tobytes())
+        for e in (self._elements or []):
+            h.update(np.ascontiguousarray(e['fp'], dtype=float).tobytes())
+            h.update(np.ascontiguousarray(e['fpp'], dtype=float).tobytes())
+        return h.hexdigest()
+
+    def _check_stale(self):
+        """Tell the user (and the Export tab) when the stored results no longer match the data."""
+        have = bool(self._result) or bool(self._variants)
+        if not have:
+            return
+        sigs = [r.get('source', {}).get('signature') for r in
+                ([self._result] if self._result else []) + list(self._variants.values())]
+        now = self._data_signature()
+        reason = '' if all(x == now for x in sigs) else (
+            'the selected data / f′,f″ changed after this decomposition was run')
+        if reason != self._stale_reason:
+            self._stale_reason = reason
+            self.result_stale.emit(reason)
+            if reason:
+                self._lbl_status.setText(
+                    '⚠ Data changed since the last run — the results shown (and anything you '
+                    'save from them) belong to the PREVIOUS data. Click Run decomposition again.')
+
+    def _invalidate_results(self, why: str):
+        """A run could not be made: drop old results so they can't be saved under the new data."""
+        if self._result is not None or self._variants:
+            self._result = None
+            self._variants = {}
+            self.result_stale.emit('cleared: ' + why)
+            self.variants_done.emit({})
+        self._stale_reason = ''
+
+    def clear_data(self):
+        """Fewer than 3 curves selected: forget the I(q,E) matrix so Run cannot use old data."""
+        self._q = self._I_matrix = self._sig = None
+        self._sources = []
+        if self._result is not None or self._variants:
+            self._stale_reason = 'the selected data / f′,f″ changed after this decomposition was run'
+            self.result_stale.emit(self._stale_reason)
+            self._lbl_status.setText('⚠ Fewer than 3 curves selected — previous results belong '
+                                     'to the old data. Select ≥ 3 curves and run again.')
+
     def set_data(self, q: np.ndarray, I_matrix: np.ndarray,
-                 sig_matrix: np.ndarray, energies: list[float] | None = None):
+                 sig_matrix: np.ndarray, energies: list[float] | None = None,
+                 sources: list[str] | None = None):
+        self._sources  = list(sources or [])
         self._q        = q
         self._I_matrix = I_matrix
         self._sig      = sig_matrix
@@ -1559,6 +1624,7 @@ class DecompositionTab(QWidget):
         for sp in (self._spin_qmin, self._spin_qmax):
             sp.blockSignals(False)
         self._update_stuhr_waterfall()
+        self._check_stale()
 
     def set_elements(self, elements: list):
         """Set multi-element list. Each item: {'Z','label','fp','fpp'}."""
@@ -1572,6 +1638,7 @@ class DecompositionTab(QWidget):
         self._beta_lbl_3.setVisible(n >= 3)
         self._beta_spin_3.setVisible(n >= 3)
         self._update_stuhrmann()
+        self._check_stale()
 
     def set_fp_fpp(self, fp: np.ndarray, fpp: np.ndarray):
         """Backward-compat shim — wraps into single-element list."""
@@ -1666,7 +1733,10 @@ class DecompositionTab(QWidget):
             if name not in chosen:
                 continue
             d = raw[name]
-            res = dict(q=q, diff_mode=False, variant=name, I_raw=I, sig_raw=sig, **d)
+            res = dict(q=q, diff_mode=False, variant=name, I_raw=I, sig_raw=sig, **d,
+                       source=self._source_info(dict(mode='direct', variant=name, method=method,
+                                                     n_elements=n_elems,
+                                                     q_range=(float(q[0]), float(q[-1])))))
             res['cs_ratio'] = cauchy_schwarz_ratio(d['I_MM'], d['I_RM'], d['I_RR'])
             res['chi2_red'] = self._variant_chi2(d, q, I, sig, name != 'Unconstrained'
                                                  and name != 'C-S inequality')
@@ -1710,6 +1780,12 @@ class DecompositionTab(QWidget):
                     pw.plot(q, y, pen=pg.mkPen(col, width=wd), name=name)
             cs = np.minimum(np.nan_to_num(res['cs_ratio'], posinf=2.0), 2.0)
             self._cmp_plots['CS'].plot(q, cs, pen=pg.mkPen(col, width=wd), name=name)
+
+    def _source_info(self, options: dict) -> dict:
+        import time
+        return dict(signature=self._data_signature(), files=list(self._sources),
+                    energies=[float(e) for e in self._energies], options=options,
+                    run_at=time.strftime('%Y-%m-%d %H:%M:%S'))
 
     def get_result(self) -> dict | None:
         return self._result

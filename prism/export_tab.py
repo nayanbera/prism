@@ -15,6 +15,7 @@ class ExportTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._decomp: dict | None = None
+        self._stale = ''
         self._ift:    dict | None = None
         self._variants: dict = {}
         self._variant_checks: dict = {}
@@ -72,10 +73,20 @@ class ExportTab(QWidget):
         lay.addStretch()
 
     # ── Save helpers ──────────────────────────────────────────────────────────
-    def _header(self, content: str) -> str:
-        return (f'# ASAXS partial {content}\n'
-                f'# Sample: {self._edit_name.text()}\n'
-                f'# Created: {datetime.now().isoformat(timespec="seconds")}\n')
+    def _header(self, content: str, source: dict | None = None) -> str:
+        h = (f'# ASAXS partial {content}\n'
+             f'# Sample: {self._edit_name.text()}\n'
+             f'# Created: {datetime.now().isoformat(timespec="seconds")}\n')
+        if source:
+            h += f"# Decomposition run: {source.get('run_at', '?')}\n"
+            en = source.get('energies') or []
+            if en:
+                h += '# Energies (keV): ' + ' '.join(f'{e:.4f}' for e in en) + '\n'
+            for k, v in (source.get('options') or {}).items():
+                h += f'# Option {k}: {v}\n'
+            for f in source.get('files') or []:
+                h += f'# Data file: {f}\n'
+        return h
 
     @staticmethod
     def _slug(name: str) -> str:
@@ -123,15 +134,26 @@ class ExportTab(QWidget):
         if not sel:
             QMessageBox.warning(self, 'No data',
                                 'Run decomposition (and tick at least one variant) first.'); return
+        if self._stale:
+            r = QMessageBox.warning(
+                self, 'Results do not match the loaded data',
+                'The decomposition you are about to save was computed from DIFFERENT data '
+                f'than what is currently loaded in the Data tab ({self._stale}).\n\n'
+                'Go back to tab 3 and click Run decomposition, or save these old results '
+                'anyway (the file header will list the data they came from).\n\nSave anyway?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if r != QMessageBox.StandardButton.Yes:
+                return
         path, _ = QFileDialog.getSaveFileName(
             self, 'Save partial I(q)', f'{self._edit_name.text()}_partials_Iq.txt',
             'Text files (*.txt *.dat);;All files (*)')
         if not path:
             return
         base = Path(path)
-        header = self._header('I(q)')
         written = []
         for n, slug, d in sel:
+            header = self._header('I(q)', d.get('source'))
             # one variant -> exactly the chosen name; several -> <name>_<variant>.<ext>
             target = base if len(sel) == 1 else base.with_name(
                 f'{base.stem}_{slug or "current"}{base.suffix}')
@@ -192,7 +214,19 @@ class ExportTab(QWidget):
     # ── Public API ────────────────────────────────────────────────────────────
     def set_decomposition(self, result: dict):
         self._decomp = result
+        self._stale = ''
         self._lbl_iq.setText('Ready to save')
+
+    def set_stale(self, reason: str):
+        """Tab 3 tells us whether its stored results still match the loaded data."""
+        if reason.startswith('cleared'):
+            self._decomp = None
+            self._stale = ''
+            self._lbl_iq.setText('No current decomposition (' + reason + ') — run it in tab 3')
+            return
+        self._stale = reason
+        self._lbl_iq.setText(f'⚠ Results are from older data ({reason}) — re-run in tab 3'
+                             if reason else 'Ready to save')
 
     def set_variants(self, variants: dict):
         """Results of the tab-3 variant comparison {name: result dict}."""

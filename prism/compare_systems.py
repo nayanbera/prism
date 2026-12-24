@@ -153,9 +153,29 @@ class CompareSystemsDialog(QDialog):
         if not r:
             return None
         name = name or f'current decomposition ({time.strftime("%H:%M:%S")})'
+        dup = self._duplicate_of(r)
+        if dup:
+            QMessageBox.warning(
+                self, 'Same data as an existing system',
+                f'The current decomposition is identical to "{dup}" already in the list, so '
+                'it would draw exactly on top of it. Run the decomposition again with the '
+                'data/options you want to compare (check the status line in tab 3), then add it.')
+            return None
         d = {k: r.get(k, np.zeros_like(r['q'])) for k in
              ('q', 'I_MM', 'I_RM', 'I_RR', 's_MM', 's_RM', 's_RR')}
-        return self.add_system(name, d, source='tab 3 (not saved)')
+        src = r.get('source') or {}
+        files = src.get('files') or []
+        desc = f"tab 3 run {src.get('run_at', '?')}, {len(src.get('energies') or [])} energies"
+        if files:
+            desc += '\n' + '\n'.join(files[:3]) + (f'\n… +{len(files) - 3} more' if len(files) > 3 else '')
+        return self.add_system(name, d, source=desc)
+
+    def _duplicate_of(self, r: dict) -> str | None:
+        for s in self._systems:
+            if (len(s['q']) == len(r['q']) and np.array_equal(s['I_MM'], r['I_MM'])
+                    and np.array_equal(s['I_RR'], r['I_RR'])):
+                return s['name']
+        return None
 
     def add_file(self, path: str) -> dict:
         d = read_partials(path)

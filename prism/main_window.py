@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._decomp_tab.variants_done.connect(self._export_tab.set_variants)
+        self._decomp_tab.result_stale.connect(self._export_tab.set_stale)
         self._ift_tab.ift_done.connect(self._on_ift_done)
 
     # ── Slots ─────────────────────────────────────────────────────────────────
@@ -75,10 +76,13 @@ class MainWindow(QMainWindow):
             result = self._data_tab.get_common_grid()
             if result is not None:
                 q, I_mat, sig_mat = result
-                self._decomp_tab.set_data(q, I_mat, sig_mat, energies=energies)
+                self._decomp_tab.set_data(q, I_mat, sig_mat, energies=energies,
+                                          sources=[d.get('path', '') for d in datasets])
                 self._status.showMessage(
                     f'{len(datasets)} datasets — q: {q[0]:.4f}–{q[-1]:.4f} Å⁻¹ '
                     f'({len(q)} pts)', 5000)
+                return
+        self._decomp_tab.clear_data()
 
     def _on_fp_fpp(self, elements: list):
         """Receive list of {'Z','label','fp','fpp'} dicts from DataTab."""
