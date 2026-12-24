@@ -73,7 +73,8 @@ class XRFTab(QWidget):
         self._lst_files.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._lst_files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._lst_files.setStyleSheet('font-size: 11px;')
-        self._lst_files.setToolTip('Choose the file whose spectrum is shown (first row = sum of '
+        self._lst_files.itemDoubleClicked.connect(self._open_file_in_nexpy)
+        self._lst_files.setToolTip('Double-click a file to open it in NeXpy.\nChoose the file whose spectrum is shown (first row = sum of '
                                    'all files). You can also click a point in the ROI plot.')
         gl.addWidget(self._lst_files)
         rr = QHBoxLayout()
@@ -647,6 +648,12 @@ class XRFTab(QWidget):
             self._lst_files.addItem(f'{p.number:>4}   {es}   {Path(p.path).name}')
         self._lst_files.setCurrentRow(min(cur, len(self._points)))
         self._lst_files.blockSignals(False)
+
+    def _open_file_in_nexpy(self, item):
+        from .core.nexpy_launcher import open_in_nexpy
+        k = self._lst_files.row(item) - 1               # row 0 is the Σ entry
+        if 0 <= k < len(self._points):
+            open_in_nexpy(self._points[k].path, self)
 
     def _sync_list(self, k):
         if self._lst_files.currentRow() != k:

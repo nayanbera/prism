@@ -15,6 +15,7 @@ import pyqtgraph as pg
 
 from .core.io import load_file, load_many, interpolate_to_common_q, set_calibration
 from .core.crosshair import add_crosshair
+from .core.nexpy_launcher import is_hdf, open_in_nexpy
 from .core import fluor as _fluor_core
 from .core import kk as _kk
 from .fluor_dialogs import XRFColumnsDialog, FluorFitDialog
@@ -439,6 +440,9 @@ class DataTab(QWidget):
         self._btn_save_list.clicked.connect(self._save_filelist)
         self._btn_load_list.clicked.connect(self._load_filelist)
         self._table.itemChanged.connect(self._on_item_changed)
+        self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._table.customContextMenuRequested.connect(self._table_menu)
         self._table.currentItemChanged.connect(
             lambda cur, _: self._on_row_changed(cur.row() if cur else -1))
         self._btn_fl_est.clicked.connect(self._fluor_estimate)
@@ -744,6 +748,29 @@ class DataTab(QWidget):
                 self._emit_active()
             except ValueError:
                 item.setBackground(QColor('#ffcccc'))
+
+    def _on_cell_double_clicked(self, row: int, col: int):
+        """Double-click a non-editable cell of an HDF5/NeXus-sourced row → open it in NeXpy."""
+        if col in (self._COL_ENERGY, self._COL_CF, self._COL_THICK) or not (
+                0 <= row < len(self._datasets)):
+            return                                   # those cells are edited in place
+        path = self._datasets[row].get('path')
+        if is_hdf(path):
+            open_in_nexpy(path, self)
+
+    def _table_menu(self, pos):
+        from PyQt6.QtWidgets import QMenu
+        r = self._table.rowAt(pos.y())
+        if not (0 <= r < len(self._datasets)):
+            return
+        path = self._datasets[r].get('path')
+        m = QMenu(self)
+        a = m.addAction('Open file in NeXpy')
+        a.setEnabled(is_hdf(path))
+        if not is_hdf(path):
+            a.setToolTip('Only HDF5 / NeXus files can be opened in NeXpy')
+        if m.exec(self._table.viewport().mapToGlobal(pos)) is a:
+            open_in_nexpy(path, self)
 
     def _on_row_changed(self, row: int):
         """Highlight the selected dataset's curve."""
@@ -1426,7 +1453,9 @@ class DataTab(QWidget):
                                    start=self._COL_COLOR):
             it = QTableWidgetItem(val)
             it.setToolTip(str(ds['path']) +
-                          (f"\nframe {ds['frame']}" if ds.get('frame') is not None else ''))
+                          (f"\nframe {ds['frame']}" if ds.get('frame') is not None else '') +
+                          ('\n(double-click or right-click → open in NeXpy)'
+                           if is_hdf(ds['path']) else ''))
             if col not in (self._COL_ENERGY, self._COL_CF, self._COL_THICK):
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(r, col, it)
