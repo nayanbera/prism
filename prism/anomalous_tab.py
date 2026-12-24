@@ -171,7 +171,7 @@ class AnomalousTab(QWidget):
 
             # Dense curve
             try:
-                fp_d, fpp_d = _fp_fpp(Z, e_dense)
+                fp_d, fpp_d = _fp_fpp(Z, e_dense - elem.get('dE_eV', 0.0) / 1000.0)
                 c_fp  = self._pw_fp.plot(e_dense,  fp_d,
                                          pen=pg.mkPen(dense_col, width=1.5),
                                          name=lbl)

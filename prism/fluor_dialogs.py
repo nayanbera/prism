@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                              QVBoxLayout)
 
@@ -77,4 +78,48 @@ class FluorFitDialog(QDialog):
             t = QLabel('⚠ ' + w)
             t.setWordWrap(True)
             t.setStyleSheet('color: #e68a00;')
+            lay.addWidget(t)
+
+
+class EdgeOffsetDialog(QDialog):
+    """Fluorescence plateau vs energy with the fitted edge, and the residual versus offset."""
+
+    def __init__(self, res: dict, label: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Edge offset from the fluorescence plateau')
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setSizeGripEnabled(True)
+        self.resize(820, 620)
+        lay = QVBoxLayout(self)
+        pw = pg.PlotWidget(title='High-q plateau vs energy')
+        pw.setLabel('bottom', 'E (keV)')
+        pw.setLabel('left', 'mean I in the q window')
+        pw.addLegend(offset=(10, 10))
+        pw.plot(res['E'], res['plateau'], pen=None, symbol='o', symbolSize=8,
+                symbolBrush='#FFA726', symbolPen=None, name='measured plateau')
+        pw.plot(res['E'], res['model'], pen=pg.mkPen('#EF5350', width=2),
+                name='background + shifted f″ step')
+        e0 = res['edge_keV']
+        pw.addItem(pg.InfiniteLine(pos=e0, angle=90, pen=pg.mkPen('#9e9e9e', style=Qt.PenStyle.DashLine),
+                                   label='tabulated', labelOpts=dict(position=0.9, color='#9e9e9e')))
+        pw.addItem(pg.InfiniteLine(pos=e0 + res['dE_eV'] / 1000.0, angle=90,
+                                   pen=pg.mkPen('#66bb6a', width=2),
+                                   label='fitted', labelOpts=dict(position=0.75, color='#66bb6a')))
+        lay.addWidget(pw, 2)
+        p2 = pg.PlotWidget(title='Residual sum of squares vs trial offset')
+        p2.setLabel('bottom', 'offset (eV)')
+        p2.setLabel('left', 'SSE')
+        p2.plot(res['trial_eV'], res['sse'], pen=pg.mkPen('#42A5F5', width=2))
+        p2.addItem(pg.InfiniteLine(pos=res['dE_eV'], angle=90, pen=pg.mkPen('#66bb6a', width=2)))
+        lay.addWidget(p2, 1)
+        info = QLabel(f"{label}\nOffset = {res['dE_eV']:+.2f} ± {res['err_eV']:.2f} eV "
+                      f"(measured edge − tabulated {e0:.4f} keV);  {res['n_used']} energies, "
+                      f"{res['n_near']} within ±20 eV of the edge;  rms = {res['rms']:.3g}")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        for w in res['warnings']:
+            t = QLabel('⚠ ' + w)
+            t.setWordWrap(True)
+            t.setStyleSheet('color: #e57373;')
             lay.addWidget(t)

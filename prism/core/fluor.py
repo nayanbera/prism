@@ -144,3 +144,69 @@ def fit_shape(plateau, s, ref: int, offset: bool = True) -> dict:
     shift[~np.isfinite(s)] = np.nan
     return dict(kappa=kappa, c=c, shift=shift, resid=resid, model=model, rms=rms, swing=swing,
                 n=n, ref=int(ref), warnings=warns)
+
+
+def estimate_edge_offset(E_keV, plateau, Z: int, edge_keV: float, search_eV: float = 60.0,
+                         step_eV: float = 0.25, active=None) -> dict:
+    """Edge-energy offset from the high-q (fluorescence) plateau versus energy.
+
+    The plateau is modelled as  a + b·(E − E_edge) + c·f″_tab(E − dE):  a straight background plus
+    the element's tabulated absorption shape (f″, which carries the edge jump) shifted by dE.
+    For every trial dE (−search … +search) a, b, c follow from linear least squares; the best dE
+    minimises the residual.  dE > 0 means the edge sits ABOVE the tabulated value in the
+    measured energy scale (so f′ must be evaluated at E − dE).
+
+    Returns dict(dE_eV, err_eV, rms, n_used, n_near, c, trial_eV, sse, model, E, warnings).
+    """
+    import xraydb
+    E = np.asarray(E_keV, float)
+    P = np.asarray(plateau, float)
+    ok = np.isfinite(E) & np.isfinite(P)
+    if active is not None:
+        ok &= np.asarray(active, bool)
+    if ok.sum() < 6:
+        raise ValueError('need at least 6 energies with a plateau value')
+    Ek, Pk = E[ok], P[ok]
+    o = np.argsort(Ek)
+    Ek, Pk = Ek[o], Pk[o]
+    s = search_eV / 1000.0
+    grid = np.arange(Ek.min() - s - 0.01, Ek.max() + s + 0.01, 0.00025)
+    f2 = np.asarray(xraydb.f2_chantler(int(Z), grid * 1000.0), float)
+    trial = np.arange(-search_eV, search_eV + 1e-9, step_eV)
+    sse = np.full(len(trial), np.inf)
+    coef = []
+    for i, d in enumerate(trial):
+        g = np.interp(Ek - d / 1000.0, grid, f2)
+        M = np.column_stack([np.ones_like(Ek), Ek - edge_keV, g])
+        x, *_ = np.linalg.lstsq(M, Pk, rcond=None)
+        r = Pk - M @ x
+        sse[i] = float(r @ r)
+        coef.append(x)
+    j = int(np.argmin(sse))
+    n_par = 4
+    dof = max(len(Ek) - n_par, 1)
+    sig2 = max(sse[j] / dof, 1e-300)
+    inside = trial[sse <= sse[j] + sig2]               # Δχ² = 1
+    err = max((inside.max() - inside.min()) / 2, step_eV / 2)
+    dE = float(trial[j])
+    g = np.interp(Ek - dE / 1000.0, grid, f2)
+    model = coef[j][0] + coef[j][1] * (Ek - edge_keV) + coef[j][2] * g
+    near = np.abs(Ek - (edge_keV + dE / 1000.0)) <= 0.020
+    warnings = []
+    if near.sum() < 3:
+        warnings.append(f'only {int(near.sum())} energies within ±20 eV of the edge — the offset is '
+                        'poorly constrained; add points across the edge')
+    if abs(dE) >= search_eV - 2 * step_eV:
+        warnings.append('best offset is at the edge of the search window — no real minimum')
+    if coef[j][2] <= 0:
+        warnings.append('fitted edge step is not positive — there is no usable fluorescence step '
+                        'in this q window')
+    jump = abs(coef[j][2]) * (f2.max() - f2.min())
+    if sig2 ** 0.5 > 0.3 * max(jump, 1e-300):
+        warnings.append('the edge step is small compared with the scatter of the plateau')
+    if err > 5:
+        warnings.append(f'uncertainty ±{err:.1f} eV is large')
+    return dict(dE_eV=dE, err_eV=float(err), rms=float(np.sqrt(sse[j] / len(Ek))),
+                n_used=int(len(Ek)), n_near=int(near.sum()), c=float(coef[j][2]),
+                trial_eV=trial, sse=sse, model=model, E=Ek, plateau=Pk, warnings=warnings,
+                edge_keV=float(edge_keV))

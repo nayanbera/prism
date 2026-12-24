@@ -18,7 +18,7 @@ from .core.crosshair import add_crosshair
 from .core.nexpy_launcher import is_hdf, open_in_nexpy
 from .core import fluor as _fluor_core
 from .core import kk as _kk
-from .fluor_dialogs import XRFColumnsDialog, FluorFitDialog
+from .fluor_dialogs import XRFColumnsDialog, FluorFitDialog, EdgeOffsetDialog
 
 
 
@@ -79,6 +79,7 @@ class DataTab(QWidget):
         self._elem_lbl_status: list        = []
         self._edge_combo:  list            = []   # edge (shell) combo per slot
         self._btn_calc:    list            = []   # 'Calculate f′/f″' per slot
+        self._elem_dE:     list            = []   # edge offset (eV) spin box per slot
         # Fluorescence background estimate (None until Estimate is pressed)
         self._fluor: dict | None           = None
         self._fluor_lines: list            = []   # (InfiniteLine, value)
@@ -224,6 +225,17 @@ class DataTab(QWidget):
             self._elem_lbl_edge.append(lbl_edge)
             grp.addWidget(QLabel('Edge:'))
             grp.addWidget(lbl_edge)
+            dsp = QDoubleSpinBox()
+            dsp.setRange(-500.0, 500.0); dsp.setDecimals(2); dsp.setSingleStep(0.5)
+            dsp.setSuffix(' eV'); dsp.setFixedWidth(95)
+            dsp.setToolTip('Edge offset = measured edge − tabulated edge.  f′/f″ are evaluated at\n'
+                           'E − offset.  Fill it with "Edge offset from plateau" (fluorescence\n'
+                           'section) or type your own value (e.g. from a foil calibration).\n'
+                           'Ignored for f′/f″ obtained by KK (those carry their own energy shift).')
+            dsp.valueChanged.connect(lambda _v, ei=i: self._on_offset_changed(ei))
+            self._elem_dE.append(dsp)
+            grp.addWidget(QLabel('Offset:'))
+            grp.addWidget(dsp)
 
             lbl_st = QLabel()
             lbl_st.setStyleSheet('font-size: 11px;')
@@ -327,6 +339,12 @@ class DataTab(QWidget):
             'bb = mean I in the q range at the energy farthest from the edge(s).\n'
             'be = mean I in the same q range at every energy.\n'
             'Shown as dashed horizontal lines (bb in white).')
+        self._btn_fl_edge = QPushButton('Edge offset from plateau…')
+        self._btn_fl_edge.setToolTip(
+            'Fit the high-q plateau vs energy (background + the element\'s f″ step) and put the\n'
+            'fitted edge offset (measured − tabulated edge) into the Offset box of the element\n'
+            'chosen in the list on the left.  You can edit the value afterwards.')
+        self._btn_fl_edge.clicked.connect(self._estimate_edge_offset)
         self._btn_fl_sub = QPushButton('Subtract')
         self._btn_fl_sub.setToolTip(
             'Subtract (be − bb) from every dataset; the corrected data replace\n'
@@ -343,6 +361,7 @@ class DataTab(QWidget):
         self._lbl_fl = QLabel()
         self._lbl_fl.setWordWrap(True)
         frow2.addWidget(self._btn_fl_est)
+        frow2.addWidget(self._btn_fl_edge)
         frow2.addWidget(self._btn_fl_sub)
         frow2.addWidget(self._chk_fl_use)
         frow2.addWidget(self._lbl_fl, 1)
@@ -870,7 +889,7 @@ class DataTab(QWidget):
             fpp[ok] = ov.evaluate(E[ok] * 1000.0)[1]
         else:
             from .anomalous_tab import _fp_fpp
-            fpp[ok] = _fp_fpp(Z, E[ok])[1]
+            fpp[ok] = _fp_fpp(Z, E[ok] - self._elem_dE[slot].value() / 1000.0)[1]
         return _fluor_core.shape_from_fpp(E, fpp)
 
     def _show_fluor_fit(self):
@@ -1197,7 +1216,7 @@ class DataTab(QWidget):
             if ov is not None:
                 fp, fpp = ov.evaluate(energies * 1000.0)        # keV -> eV
             else:
-                fp, fpp = _fp_fpp(Z, energies)
+                fp, fpp = _fp_fpp(Z, energies - self._elem_dE[elem_idx].value() / 1000.0)
         except Exception as e:
             self._elem_lbl_status[elem_idx].setText(f'Error: {e}')
             self._elem_lbl_status[elem_idx].setStyleSheet(
@@ -1207,6 +1226,9 @@ class DataTab(QWidget):
         self._elem_fpp[elem_idx] = fpp
         kappa = condition_number(fp, fpp)
         src = "f' from KK (measured edge)" if ov is not None else "f' ready"
+        dE = self._elem_dE[elem_idx].value()
+        if ov is None and dE:
+            src += f' (edge offset {dE:+.2f} eV)'
         self._elem_lbl_status[elem_idx].setText(f"{src}  |  κ = {kappa:.1f}")
         self._elem_lbl_status[elem_idx].setStyleSheet(
             'color: #81c784; font-size: 11px;')
@@ -1216,6 +1238,47 @@ class DataTab(QWidget):
         if q is not None:
             self._update_stuhr_slice(
                 q[max(0, min(self._sl_q.value(), len(q)-1))])
+
+    def _on_offset_changed(self, elem_idx: int):
+        """Offset edited (or filled by the estimate): recompute f′/f″ if they were calculated."""
+        if self._elem_Z[elem_idx] and len(self._elem_fp[elem_idx]) > 0 \
+                and self._elem_override[elem_idx] is None:
+            self._compute_fp_fpp(elem_idx)
+
+    def _estimate_edge_offset(self):
+        from .anomalous_tab import _edge_energy_keV
+        slot = self._fl_elem.currentIndex()
+        Z, shell = self._elem_Z[slot], self._elem_shell[slot]
+        if not Z:
+            self._lbl_fl.setText(f'Element {slot + 1} is not selected.')
+            return
+        edge = _edge_energy_keV(Z, shell)
+        q_lo, q_hi = sorted((self._fl_qmin.value(), self._fl_qmax.value()))
+        n = len(self._datasets)
+        E = np.full(n, np.nan); be = np.full(n, np.nan)
+        act = np.array([d.get('active', True) for d in self._datasets], bool) if n else np.zeros(0, bool)
+        for k, ds in enumerate(self._datasets):
+            if ds['energy'] is None:
+                continue
+            E[k] = ds['energy']
+            m = (ds['q'] >= q_lo) & (ds['q'] <= q_hi)
+            if m.any():
+                be[k] = float(np.mean(ds.get('I_raw', ds['I'])[m]))
+        try:
+            res = _fluor_core.estimate_edge_offset(E, be, Z, edge, active=act)
+        except Exception as ex:
+            self._lbl_fl.setText(f'<span style="color:#e57373">Edge offset: {ex}</span>')
+            return
+        self._last_edge_fit = res
+        self._elem_dE[slot].setValue(round(res['dE_eV'], 2))     # recomputes f′/f″ if needed
+        txt = (f"Edge offset element {slot + 1}: {res['dE_eV']:+.2f} ± {res['err_eV']:.2f} eV "
+               f"({res['n_near']} energies within ±20 eV of the edge)")
+        for w in res['warnings']:
+            txt += f'\n⚠ {w}'
+        self._lbl_fl.setText(txt)
+        import xraydb
+        EdgeOffsetDialog(res, f'{xraydb.atomic_symbol(Z)} {shell}, q = {q_lo:g}–{q_hi:g} Å⁻¹',
+                         self).exec()
 
     def set_fp_fpp_override(self, elem_idx: int, result):
         """Use a Kramers-Kronig result (core.kk.KKResult) for element slot elem_idx.
@@ -1296,6 +1359,7 @@ class DataTab(QWidget):
                 'label': f'{sym} (elem {i+1})',
                 'fp':    self._elem_fp[i],
                 'fpp':   self._elem_fpp[i],
+                'dE_eV': 0.0 if self._elem_override[i] is not None else self._elem_dE[i].value(),
             })
         return result
 
@@ -1547,6 +1611,7 @@ class DataTab(QWidget):
                 {
                     'Z': self._elem_Z[i],
                     'shell': self._elem_shell[i],
+                    'edge_offset_eV': self._elem_dE[i].value(),
                     'enabled': bool(i == 0 or self._elem_chk[i].isChecked()),
                 }
                 for i in range(3)
@@ -1605,6 +1670,9 @@ class DataTab(QWidget):
                 self._elem_combo[i].setEnabled(enabled and Z > 0)
                 self._elem_src[i].setEnabled(enabled and Z > 0)
                 self._elem_chk[i].blockSignals(False)
+            self._elem_dE[i].blockSignals(True)
+            self._elem_dE[i].setValue(float(elem_info.get('edge_offset_eV', 0.0)))
+            self._elem_dE[i].blockSignals(False)
             if Z > 0:
                 restore.append((i, Z, shell))
 
