@@ -488,8 +488,14 @@ class DecompositionTab(QWidget):
         self._sl_q.setValue(0)
         self._sl_q.valueChanged.connect(self._on_q_slider)
         sl_row.addWidget(self._sl_q, 1)
+        from PyQt6.QtWidgets import QLineEdit
+        self._ed_q = QLineEdit()
+        self._ed_q.setFixedWidth(80)
+        self._ed_q.setToolTip('Type a q value (Å⁻¹) and press Enter: the slider jumps to the nearest q point.')
+        self._ed_q.editingFinished.connect(self._on_q_edited)
+        sl_row.addWidget(self._ed_q)
         self._lbl_q_val = QLabel('—')
-        self._lbl_q_val.setFixedWidth(170)
+        self._lbl_q_val.setFixedWidth(130)
         sl_row.addWidget(self._lbl_q_val)
         slay.addLayout(sl_row)
 
@@ -1455,12 +1461,29 @@ class DecompositionTab(QWidget):
         self._iq_vline.setPos(pos)
         self._cs_vline.setPos(pos)
 
+    def _on_q_edited(self):
+        q = self._q
+        if q is None or len(q) == 0:
+            return
+        try:
+            v = float(self._ed_q.text().replace(',', '.'))
+        except ValueError:
+            self._on_q_slider(self._sl_q.value()); return
+        idx = int(np.argmin(np.abs(np.asarray(q) - v)))
+        if idx == self._sl_q.value():
+            self._ed_q.setText(f'{q[idx]:.5g}')
+        else:
+            self._sl_q.setValue(idx)
+        self._ed_q.setText(f'{q[idx]:.5g}')
+
     def _on_q_slider(self, idx: int):
         if self._q is None or len(self._q) == 0:
             return
         idx   = max(0, min(idx, len(self._q) - 1))
         q_val = self._q[idx]
-        self._lbl_q_val.setText(f'{q_val:.4f} Å⁻¹  [{idx + 1}/{len(self._q)}]')
+        self._lbl_q_val.setText(f'Å⁻¹  [{idx + 1}/{len(self._q)}]')
+        if not self._ed_q.hasFocus():
+            self._ed_q.setText(f'{q_val:.5g}')
         self._update_st_vline()
         self._plot_stuhrmann_at(idx)
 
