@@ -57,7 +57,7 @@ def test_difference_mode_and_panel(qapp):
                Z=0, dE_eV=0.0, energies=None, signature='x')
     p = SufficiencyPanel(lambda: ctx)
     p.evaluate()
-    assert 'determined' in p._txt.toPlainText() and p.text_at(0.2).startswith('I_RR')
+    assert "BOTTOM LINE" in p._txt.toPlainText() and p.text_at(0.2).startswith('I_RR')
 
 
 def test_tab_integration(qapp):

@@ -84,52 +84,78 @@ class SufficiencyPanel(QWidget):
         self._txt.setPlainText(self._summary(r, ctx))
 
     # ------------------------------------------------------------------ text
+    @staticmethod
+    def _bands(r, per_dex=3):
+        """Fraction of q points with I_RR determined / usable, per band of 1/per_dex decade."""
+        q = r['q']; v = r['verdict']
+        lq = np.log10(q); edges = np.arange(np.floor(lq.min() * per_dex) / per_dex,
+                                             lq.max() + 1.0 / per_dex, 1.0 / per_dex)
+        rows = []
+        for a, b in zip(edges[:-1], edges[1:]):
+            m = (lq >= a) & (lq < b)
+            if m.sum() >= 3:
+                rows.append((10 ** a, 10 ** b, (v[m] == 2).mean(), (v[m] >= 1).mean(),
+                             np.nanmedian(r['chi2_red'][m])))
+        return rows
+
     def _summary(self, r, ctx):
-        v = r['verdict']; n = len(v)
+        v = r['verdict']; n = len(v); dof = r['dof']
         frac = [(v == k).mean() * 100 for k in (2, 1, 0)]
-        dof = r['dof']
-        lines = ['DATA SUFFICIENCY — element 1' + (' (difference mode)' if r['diff'] else ''),
-                 f"{r['n_energies']} energies, {n} q points, {r['names'][-1]} = resonant term",
-                 '',
-                 f"Verdict for I_RR (SNR ≥ {r['snr_target']:g} and p < {r['p_level']:g}):",
-                 f"  determined      {frac[0]:5.1f} % of q points",
-                 f"  marginal (1–{r['snr_target']:g}σ) {frac[1]:5.1f} %",
-                 f"  not determined  {frac[2]:5.1f} %"]
-        det = r['q'][v == 2]
-        if len(det):
-            lines.append(f"  determined q range: {det.min():.4g} – {det.max():.4g} Å⁻¹")
-        lines += ['', 'Design (f′, f″ of the energies):',
-                  f"  condition number {r['cond']:.3g}  (column-normalised)",
-                  f"  effective rank {r['rank']} of {len(r['names'])}; degrees of freedom {dof}",
-                  f"  f′ span {r['fp_span']:.2f} e;  f′²+f″² span {r['f2_span']:.2f} e²",
-                  f"  I_RR variance inflation (median) {np.nanmedian(r['vif_RR']):.3g}×"]
-        if r['cond'] > 1e3 or r['rank'] < len(r['names']):
-            lines.append('  ⚠ the energies do not separate the terms (near-singular design):'
-                         ' measure closer to the edge.')
-        if dof < 1:
-            lines.append('  ⚠ no degrees of freedom — χ² and F-tests are undefined; add energies.')
+        names = r['names']; tgt = r['snr_target']
+        L = ['DATA SUFFICIENCY — element 1' + (' (difference mode)' if r['diff'] else ''),
+             f"{r['n_energies']} energies, {n} q points.", '',
+             'BOTTOM LINE']
+        if frac[0] >= 70:
+            L.append('  ✔ The data determine the resonant term I_RR over most of the q range.')
+        elif frac[0] >= 30:
+            L.append('  ◐ The data determine I_RR only in part of the q range (see the table).')
         else:
-            lines += ['', 'Model adequacy:',
-                      f"  mean χ²_red {r['chi2_red_global']:.3g};  global χ² p-value {r['chi2_global_p']:.3g}"]
-            if r['chi2_red_global'] > 1.5:
-                lines.append('  ⚠ χ²_red > 1.5: errors are underestimated or the three-term model fails '
-                             '(drift, wrong f′, damage, offset). σ above were scaled by √χ²_red per q.')
-            elif r['chi2_red_global'] < 0.5:
-                lines.append('  ℹ χ²_red < 0.5: the given σ are probably overestimated.')
-            lines += ['', 'Significance:',
-                      f"  I_RR needed (p<{r['p_level']:g}): {(r['p_RR'] < r['p_level']).mean() * 100:.0f} % of q",
-                      f"  any resonant term needed: {(r['p_resonant'] < r['p_level']).mean() * 100:.0f} % of q"]
-        for nme in r['names']:
-            s = r['snr'][nme]
-            lines.append(f"  median SNR {nme}: {np.nanmedian(s):.3g}")
+            L.append('  ✘ The data barely determine I_RR; more/better energies or less noise are needed.')
+        L += [f"  I_RR clearly measured (|I_RR|/σ ≥ {tgt:g} and F-test p < {r['p_level']:g}): "
+              f"{frac[0]:.0f} % of q points",
+              f"  borderline (1–{tgt:g}σ): {frac[1]:.0f} %;   not measurable: {frac[2]:.0f} %", '',
+              'WHERE (fraction of q points with I_RR determined, per q band)',
+              '    q band (Å⁻¹)      determined  usable(≥1σ)  χ²_red']
+        for lo, hi, d, u, c in self._bands(r):
+            L.append(f"    {lo:7.3g}–{hi:<7.3g}   {d * 100:6.0f} %     {u * 100:6.0f} %    {c:6.2g}")
+        L += ['', 'ENERGY DESIGN  (can these f′, f″ values separate the terms?)',
+              f"  condition number {r['cond']:.3g}, effective rank {r['rank']} of {len(names)}, "
+              f"degrees of freedom {dof}"]
+        if r['cond'] > 1e3 or r['rank'] < len(names):
+            L.append('  ✘ near-singular: energies too similar — measure closer to the edge.')
+        elif r['cond'] > 100:
+            L.append('  ◐ weak separation of the terms — more energies near the edge would help.')
+        else:
+            L.append('  ✔ well conditioned.')
+        vif = np.nanmedian(r['vif_RR'])
+        L.append(f"  I_RR error is ≈{np.sqrt(vif):.1f}× larger than it would be if the other two terms were "
+                 f"known (variance inflation {vif:.3g}×) — the unavoidable price of fitting all three.")
+        if dof < 1:
+            L.append('  ✘ no degrees of freedom: χ² and F-tests are undefined; add energies.')
+        else:
+            c = r['chi2_red_global']
+            L += ['', 'DOES THE MODEL FIT?  (χ²_red ≈ 1 expected)',
+                  f"  mean χ²_red {c:.3g}  (global p = {r['chi2_global_p']:.2g})"]
+            if c > 1.5:
+                L += ['  ⚠ Misfit: either the σ are too small or something is not in the model —',
+                      '    monitor/scale errors between energies, beam damage or drift, wrong f′/f″,',
+                      '    an edge-offset error.  Bands with χ²_red ≫ 1 above are NOT reliable:',
+                      '    their tiny p-values reflect these systematic errors, not resonant signal.',
+                      '    Try: Match scale / check beam damage (Data tab), Estimate edge offset.']
+            elif c < 0.5:
+                L.append('  ℹ χ²_red well below 1: the stated σ are probably too large.')
+            else:
+                L.append('  ✔ consistent with the stated σ.')
+        L += ['', 'MEDIAN SIGNAL-TO-NOISE  (|value|/σ) ' +
+              ',  '.join(f"{nme} {np.nanmedian(r['snr'][nme]):.3g}" for nme in names)]
         if r.get('sens') is not None:
             s = r['sens']
-            lines += ['', f"Systematics: offset error ±{self._dE.value():g} eV moves I_RR by "
-                      f"{np.nanmedian(s):.2g}σ (median), {np.nanmax(s):.2g}σ (max).",
-                      '  > 1σ means the edge-offset uncertainty, not noise, limits I_RR.']
-        lines += ['', 'Note: covers random noise only (not systematic errors in f′/f″,',
-                  'monitor drift or sample change).']
-        return '\n'.join(lines)
+            L += ['', f"EDGE-OFFSET SENSITIVITY  (offset wrong by ±{self._dE.value():g} eV)",
+                  f"  I_RR moves by {np.nanmedian(s):.2g}σ (median), {np.nanmax(s):.2g}σ (max)."]
+            L.append('  ⚠ the offset uncertainty can matter (>1σ) at some q — refine the offset.'
+                     if np.nanmax(s) > 1 else '  ✔ small compared with the noise.')
+        L += ['', 'Covers random noise only; systematic errors show up (if at all) as χ²_red > 1.']
+        return '\n'.join(L)
 
     # ------------------------------------------------------------------ plots
     def _plot(self, r):
