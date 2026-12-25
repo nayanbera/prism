@@ -93,10 +93,13 @@ class DataTab(QWidget):
 
     # ── UI ────────────────────────────────────────────────────────────────────
     def _build_ui(self):
+        from .flowlayout import FlowLayout
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
 
         # Toolbar
-        btn_row = QHBoxLayout()
+        btn_row = FlowLayout()
         self._btn_add       = QPushButton('Add files…')
         self._btn_remove    = QPushButton('Remove selected')
         self._btn_clear     = QPushButton('Clear all')
@@ -134,8 +137,8 @@ class DataTab(QWidget):
         btn_row.addStretch()
         lay.addLayout(btn_row)
 
-        cal_row = QHBoxLayout()
-        cal_row.addWidget(QLabel('Set for selected rows (all if none selected):'))
+        cal_row = FlowLayout()
+        cal_row.addWidget(QLabel('Set for selected rows (all if none):'))
         self._spin_cf = QDoubleSpinBox(); self._spin_th = QDoubleSpinBox()
         for sp in (self._spin_cf, self._spin_th):
             sp.setDecimals(6); sp.setRange(1e-9, 1e12); sp.setValue(1.0)
@@ -149,10 +152,10 @@ class DataTab(QWidget):
         for w in (QLabel('CF'), self._spin_cf, self._btn_set_cf,
                   QLabel('Thickness'), self._spin_th, self._btn_set_th):
             cal_row.addWidget(w)
-        cal_row.addStretch()
         lay.addLayout(cal_row)
 
-        norm_row = QHBoxLayout()
+        norm_row = cal_row
+        norm_row.addWidget(QLabel('   '))
         norm_row.addWidget(QLabel('Match scale in q range (per set):'))
         self._norm_lo = QDoubleSpinBox(); self._norm_hi = QDoubleSpinBox()
         for sp, v in ((self._norm_lo, 0.01), (self._norm_hi, 0.04)):
@@ -168,13 +171,13 @@ class DataTab(QWidget):
         for w in (self._norm_lo, QLabel('to'), self._norm_hi, QLabel('Å⁻¹'),
                   self._btn_norm, self._btn_norm_undo):
             norm_row.addWidget(w)
-        norm_row.addStretch()
-        lay.addLayout(norm_row)
 
         # ── Resonant element rows (up to 3 elements) ─────────────────────────
         elem_grid = QVBoxLayout()
+        elem_grid.setSpacing(2)
         for i in range(3):
             grp = QHBoxLayout()
+            grp.setSpacing(4)
             grp.addWidget(QLabel(f'Element {i+1}:'))
             chk = QCheckBox()
             if i == 0:
@@ -189,7 +192,7 @@ class DataTab(QWidget):
             combo.addItem('(select element)')
             for lbl in self._element_labels():
                 combo.addItem(lbl)
-            combo.setMinimumWidth(130)
+            combo.setMinimumWidth(110)
             combo.setToolTip('1. Choose the resonant element.')
             if i != 0:
                 combo.setEnabled(False)
@@ -197,7 +200,7 @@ class DataTab(QWidget):
             grp.addWidget(combo)
 
             ecombo = QComboBox()
-            ecombo.setMinimumWidth(150)
+            ecombo.setMinimumWidth(130)
             ecombo.setToolTip('2. Choose the absorption edge.')
             ecombo.setEnabled(False)
             self._edge_combo.append(ecombo)
@@ -261,9 +264,10 @@ class DataTab(QWidget):
 
         # ── Left panel: table + q-range controls ──────────────────────────────
         left = QWidget()
-        left.setMaximumWidth(520)
+        left.setMaximumWidth(600)
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(3)
 
         self._table = QTableWidget(0, len(self.COLS))
         self._table.setHorizontalHeaderLabels(self.COLS)
@@ -285,7 +289,7 @@ class DataTab(QWidget):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
         left_lay.addWidget(self._table)
 
-        qrow = QHBoxLayout()
+        qrow = FlowLayout()
         qrow.addWidget(QLabel('Common q range:'))
         self._q_min = QDoubleSpinBox(); self._q_min.setDecimals(5)
         self._q_min.setRange(0, 10); self._q_min.setValue(0.005)
@@ -299,7 +303,7 @@ class DataTab(QWidget):
         qrow.addStretch()
         left_lay.addLayout(qrow)
 
-        frow = QHBoxLayout()
+        frow = FlowLayout()
         frow.addWidget(QLabel('Fluorescence bg q range:'))
         self._fl_qmin = QDoubleSpinBox(); self._fl_qmin.setDecimals(5)
         self._fl_qmin.setRange(0, 10); self._fl_qmin.setValue(0.1)
@@ -310,7 +314,7 @@ class DataTab(QWidget):
         frow.addStretch()
         left_lay.addLayout(frow)
 
-        fmeth = QHBoxLayout()
+        fmeth = FlowLayout()
         fmeth.addWidget(QLabel('Method:'))
         self._fl_method = QComboBox()
         self._fl_method.addItems(['High-q plateau', 'XRF data', 'Absorption f″/E'])
@@ -320,7 +324,7 @@ class DataTab(QWidget):
             'energy dependence s(E) from an XRF measurement or from the element\'s f″;\n'
             'kappa is fitted once for all energies (less noise, no assumption that the\n'
             'far-from-edge energy has zero fluorescence). See "Fit plot".')
-        fmeth.addWidget(self._fl_method, 1)
+        fmeth.addWidget(self._fl_method)
         self._btn_xrf = QPushButton('Load XRF…')
         self._btn_xrf.setToolTip('Text file with energy, XRF ROI counts and optionally I0.')
         self._lbl_xrf = QLabel('')
@@ -333,13 +337,13 @@ class DataTab(QWidget):
             fmeth.addWidget(w)
         left_lay.addLayout(fmeth)
 
-        frow2 = QHBoxLayout()
+        frow2 = FlowLayout()
         self._btn_fl_est = QPushButton('Estimate')
         self._btn_fl_est.setToolTip(
             'bb = mean I in the q range at the energy farthest from the edge(s).\n'
             'be = mean I in the same q range at every energy.\n'
             'Shown as dashed horizontal lines (bb in white).')
-        self._btn_fl_edge = QPushButton('Edge offset from plateau…')
+        self._btn_fl_edge = QPushButton('Edge offset…')
         self._btn_fl_edge.setToolTip(
             'Fit the high-q plateau vs energy (background + the element\'s f″ step) and put the\n'
             'fitted edge offset (measured − tabulated edge) into the Offset box of the element\n'
@@ -364,8 +368,8 @@ class DataTab(QWidget):
         frow2.addWidget(self._btn_fl_edge)
         frow2.addWidget(self._btn_fl_sub)
         frow2.addWidget(self._chk_fl_use)
-        frow2.addWidget(self._lbl_fl, 1)
         left_lay.addLayout(frow2)
+        left_lay.addWidget(self._lbl_fl)
 
         splitter.addWidget(left)
         splitter.setStretchFactor(0, 0)   # left panel: don't stretch

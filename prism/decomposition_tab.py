@@ -47,6 +47,9 @@ _VARIANT_TIPS = {
 _COLORS = {'I_MM': '#2196F3', 'I_RM': '#4CAF50', 'I_RR': '#F44336'}
 
 
+from .flowlayout import FlowLayout
+
+
 class DecompositionTab(QWidget):
     decomposition_done = pyqtSignal(
         np.ndarray,   # q
@@ -90,9 +93,11 @@ class DecompositionTab(QWidget):
     # ── UI ────────────────────────────────────────────────────────────────────
     def _build_ui(self):
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
 
         # ── Top controls ──────────────────────────────────────────────────────
-        top = QHBoxLayout()
+        top = FlowLayout()
 
         self._btn_run = QPushButton('Run decomposition')
         self._btn_run.clicked.connect(self._run)
@@ -367,7 +372,7 @@ class DecompositionTab(QWidget):
         # ── Compare variants: all constraint options side by side ─────────────
         cw = QWidget()
         clay = QVBoxLayout(cw)
-        crow = QHBoxLayout()
+        crow = FlowLayout()
         self._btn_compare = QPushButton('Compute / update comparison')
         self._btn_compare.setToolTip(
             'Run the decomposition once for every ticked variant (same method,\n'
@@ -468,6 +473,8 @@ class DecompositionTab(QWidget):
         # Right: vertical splitter of per-element Stuhrmann panels
         self._stuhr_right_split = QSplitter(Qt.Orientation.Vertical)
         st_split.addWidget(self._stuhr_right_split)
+        for _w in (self._pw_st_wf, iq_split, self._stuhr_right_split):
+            _w.setMinimumSize(120, 120)      # let the window shrink; the splitter rebalances
         st_split.setSizes([360, 420, 360])
         slay.addWidget(st_split, 1)
 

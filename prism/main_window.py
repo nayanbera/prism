@@ -19,7 +19,16 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('ASAXS Decomposer')
-        self.resize(1400, 850)
+        # open at a size that fits the screen (never wider/taller than the available area)
+        from PyQt6.QtGui import QGuiApplication
+        scr = QGuiApplication.primaryScreen()
+        if scr is not None:
+            a = scr.availableGeometry()
+            self.resize(min(1400, int(a.width() * 0.92)), min(850, int(a.height() * 0.9)))
+            self.move(a.x() + (a.width() - self.width()) // 2,
+                      a.y() + (a.height() - self.height()) // 2)
+        else:
+            self.resize(1400, 850)
 
         tabs = QTabWidget()
         self.setCentralWidget(tabs)
