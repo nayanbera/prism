@@ -62,8 +62,19 @@ class ResonanceTab(QWidget):
         self._cmb_edge = QComboBox()
         self._cmb_edge.setMinimumWidth(150)
         self._cmb_elem.currentIndexChanged.connect(self._fill_edges)
+        self._spin_dE = QDoubleSpinBox()
+        self._spin_dE.setRange(-500.0, 500.0); self._spin_dE.setDecimals(2)
+        self._spin_dE.setSingleStep(0.5); self._spin_dE.setSuffix(' eV'); self._spin_dE.setFixedWidth(95)
+        self._spin_dE.setToolTip('Edge offset = measured − tabulated edge.  f′ is taken at E − offset, and\n'
+                                 'the edge lines / suggested energies move with it.  Filled from the Data\n'
+                                 'tab when you choose the element; edit freely.')
+        self._btn_dE = QPushButton('From Data tab')
+        self._btn_dE.setToolTip('Copy the offset of this element from the Data tab.')
+        self._btn_dE.clicked.connect(self._offset_from_data_tab)
+        self.offset_provider = None          # callable(Z) -> eV or None, set by the main window
         for w in (self._btn_import, self._lbl_folder, QLabel('Sample:'), self._cmb_sample,
-                  QLabel('Resonant element:'), self._cmb_elem, self._cmb_edge):
+                  QLabel('Resonant element:'), self._cmb_elem, self._cmb_edge,
+                  QLabel('Offset:'), self._spin_dE, self._btn_dE):
             r1.addWidget(w)
         r1.addStretch()
         lay.addLayout(r1)
@@ -188,6 +199,7 @@ class ResonanceTab(QWidget):
                 self._cmb_edge.addItem(f'{sh}   [{e:.4f} keV]', (sh, e))
         k = self._cmb_edge.findText(want, Qt.MatchFlag.MatchStartsWith)
         self._cmb_edge.setCurrentIndex(max(0, k))
+        self._offset_from_data_tab()
 
     def _import(self):
         d = QFileDialog.getExistingDirectory(self, 'Choose the reduced-data folder')
@@ -230,6 +242,16 @@ class ResonanceTab(QWidget):
             m.custom_rho_e = self._cust.value()
         return m
 
+    def _current_Z(self):
+        t = self._cmb_elem.currentText()
+        return int(t.rsplit('(', 1)[1].rstrip(')')) if '(' in t and not t.startswith('(') else 0
+
+    def _offset_from_data_tab(self):
+        Z = self._current_Z()
+        v = self.offset_provider(Z) if (self.offset_provider and Z) else None
+        if v is not None:
+            self._spin_dE.setValue(float(v))
+
     def _analyse(self):
         if self._fd is None:
             return
@@ -240,6 +262,9 @@ class ResonanceTab(QWidget):
             return
         Z = int(t.rsplit('(', 1)[1].rstrip(')'))
         shell, edge = self._cmb_edge.currentData()
+        dE = self._spin_dE.value()
+        self._cur_dE = dE
+        edge = edge + dE / 1000.0                  # edge on the measured energy scale
         S = self._fd.samples[self._cmb_sample.currentData()]
         band, nband = (self._e_lo.value(), self._e_hi.value()), (self._n_lo.value(), self._n_hi.value())
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -251,13 +276,13 @@ class ResonanceTab(QWidget):
                 raise ValueError('Fewer than 6 usable q bins in the analysis range.')
             qb, Ib, sb = qb[m], Ib[:, m], sb[:, m]
             In, sn, scale = rc.match_scales(qb, Ib, sb, nband)
-            fp = rc.f_prime(Z, S.E)
+            fp = rc.f_prime(Z, S.E, dE)
             floor, npairs = rc.reproducibility_floor(S.E, In, sn, qb=qb)
             res = rc.resonance_test(qb, In, sn, fp, floor=floor or 0.0, band=band)
             model = self._model()
             verdict, findings = rc.diagnose(S, res, Z, edge, floor, npairs, scale, model,
                                             self._fd.analysis, band, nband)
-            xs = rc.cross_sample_check(self._fd, Z, (self._q_lo.value(), self._q_hi.value()), nband, S.name)
+            xs = rc.cross_sample_check(self._fd, Z, (self._q_lo.value(), self._q_hi.value()), nband, S.name, dE_eV=dE)
             if xs is not None:
                 findings.insert(1, xs)
         except Exception as e:
@@ -337,12 +362,12 @@ class ResonanceTab(QWidget):
         P['scale'].addItem(pg.InfiniteLine(pos=edge, angle=90, pen=pg.mkPen('#e57373', style=Qt.PenStyle.DashLine)))
         # f'(E)
         Eg = np.linspace(min(E.min(), edge - 0.35), max(E.max(), edge + 0.08), 500)
-        P['fp'].plot(Eg, rc.f_prime(Z, Eg), pen=pg.mkPen('#888', width=2))
+        P['fp'].plot(Eg, rc.f_prime(Z, Eg, getattr(self, '_cur_dE', 0.0)), pen=pg.mkPen('#888', width=2))
         for k in range(nE):
             P['fp'].addItem(pg.ScatterPlotItem(x=[E[k]], y=[res.fp[k]], size=10, pen=pg.mkPen(cols[k]),
                                                brush=pg.mkBrush(cols[k])))
-        sug = rc.suggest_energies(Z, edge)
-        P['fp'].plot(sug, rc.f_prime(Z, sug), pen=None, symbol='d', symbolSize=11, symbolBrush=None,
+        sug = rc.suggest_energies(Z, edge, dE_eV=getattr(self, '_cur_dE', 0.0))
+        P['fp'].plot(sug, rc.f_prime(Z, sug, getattr(self, '_cur_dE', 0.0)), pen=None, symbol='d', symbolSize=11, symbolBrush=None,
                      symbolPen=pg.mkPen('#81c784', width=2))
         P['fp'].addItem(pg.InfiniteLine(pos=edge, angle=90, pen=pg.mkPen('#e57373', style=Qt.PenStyle.DashLine)))
         # errors
@@ -368,7 +393,7 @@ class ResonanceTab(QWidget):
             rows.append(f'<p><b style="color:{c}">[{_LEVEL_TAG[f.level]}] {html.escape(f.title)}</b><br>'
                         f'{html.escape(f.detail)}'
                         + (f'<br><i>Next step:</i> {html.escape(f.advice)}' if f.advice else '') + '</p>')
-        sug = rc.suggest_energies(Z, edge)
+        sug = rc.suggest_energies(Z, edge, dE_eV=getattr(self, '_cur_dE', 0.0))
         rows.append('<p><b>Suggested energies for a new scan</b> (even steps in f′ from 300 eV below the edge to '
                     'the white line, plus one point above the edge; repeat the reference and one near-edge energy '
                     'in different parts of the scan): ' + ', '.join(f'{e:.4f}' for e in sug) + ' keV.</p>')

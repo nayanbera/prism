@@ -963,7 +963,8 @@ def compute_edge_groups_by_energy(
     This is more reliable than compute_edge_groups() when using tabulated
     (Cromer-Mann) f'' values that lack the true white-line enhancement.
 
-    elem_meta : list of dicts with keys 'Z' (int) and 'shell' (str, e.g. 'K', 'L3').
+    elem_meta : list of dicts with keys 'Z' (int) and 'shell' (str, e.g. 'K', 'L3') and,
+                optionally, 'dE_eV' — the measured-minus-tabulated edge offset, added to the edge.
     energies_keV : (N_E,) array of measurement energies in keV.
     Returns int array of shape (N_E,) with values in {0, ..., N_elem-1}.
     """
@@ -979,7 +980,7 @@ def compute_edge_groups_by_energy(
         Z = m.get('Z', 0)
         shell = m.get('shell', '')
         try:
-            e = float(xraydb.xray_edge(Z, shell).energy)   # eV
+            e = float(xraydb.xray_edge(Z, shell).energy) + float(m.get('dE_eV', 0.0))   # eV
         except Exception:
             e = float('inf')
         edge_eV.append(e)

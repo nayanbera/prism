@@ -219,9 +219,11 @@ def match_scales(qb, Ib, sb, band: tuple[float, float]):
 
 
 # ───────────────────────────── the statistical test ─────────────────────────────
-def f_prime(Z: int, E_keV) -> np.ndarray:
+def f_prime(Z: int, E_keV, dE_eV: float = 0.0) -> np.ndarray:
+    """f' at the measured energies; dE_eV = measured − tabulated edge, so f' is taken at E − dE."""
     from ..anomalous_tab import _fp_fpp
-    return _fp_fpp(int(Z), np.atleast_1d(np.asarray(E_keV, float)))[0]
+    E = np.atleast_1d(np.asarray(E_keV, float)) - dE_eV / 1000.0
+    return _fp_fpp(int(Z), E)[0]
 
 
 @dataclass
@@ -370,11 +372,12 @@ def predicted_slope(model: SampleModel, Z: int) -> tuple[float, float]:
 
 # ───────────────────────────── energy sampling advice ─────────────────────────────
 def suggest_energies(Z: int, edge_keV: float, n: int = 8, ref_below_eV: float = 300.0,
-                     above_eV: float = 30.0) -> np.ndarray:
+                     above_eV: float = 30.0, dE_eV: float = 0.0) -> np.ndarray:
     """Energies (keV) giving evenly spaced f' between the far-below reference and the white line,
-    plus one point above the edge.  Dense near the edge automatically because f' changes fastest there."""
+    plus one point above the edge.  Dense near the edge automatically because f' changes fastest there.
+    ``edge_keV`` is the edge on the measured energy scale (tabulated + offset); ``dE_eV`` the offset."""
     Eg = edge_keV + np.linspace(-ref_below_eV, above_eV, 1500) / 1000.0
-    fp = f_prime(Z, Eg)
+    fp = f_prime(Z, Eg, dE_eV)
     below = Eg <= edge_keV + 0.0005
     i_min = int(np.argmin(np.where(below, fp, np.inf)))     # most negative f' (white line)
     seg_E, seg_f = Eg[:i_min + 1], fp[:i_min + 1]
@@ -520,7 +523,8 @@ def diagnose(S: SampleSet, res: TestResult, Z: int, edge_keV: float, floor, n_pa
 
 
 # ───────────────────────────── cross-sample check ─────────────────────────────
-def cross_sample_check(fd: FolderData, Z: int, q_range, norm_band, sel_name: str, n_perm: int = 500):
+def cross_sample_check(fd: FolderData, Z: int, q_range, norm_band, sel_name: str, n_perm: int = 500,
+                       dE_eV: float = 0.0):
     """Run the test on every sample.  Where the selected sample shows a strong f'-correlated shape
     change (|a/σ| > 5), compare the slope in all samples: the same slope at different resonant loadings
     (or in a sample without resonant atoms) means the change is instrumental, not resonant.
@@ -533,7 +537,7 @@ def cross_sample_check(fd: FolderData, Z: int, q_range, norm_band, sel_name: str
             qb, Ib, sb = qb[m], Ib[:, m], sb[:, m]
             In, sn, _ = match_scales(qb, Ib, sb, norm_band)
             fl, _ = reproducibility_floor(S.E, In, sn, qb=qb)
-            r = resonance_test(qb, In, sn, f_prime(Z, S.E), floor=fl or 0.0, n_perm=n_perm)
+            r = resonance_test(qb, In, sn, f_prime(Z, S.E, dE_eV), floor=fl or 0.0, n_perm=n_perm)
         except Exception:
             continue
         slopes[name], sigs[name] = r.a, r.significance

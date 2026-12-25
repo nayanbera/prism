@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
         self._xrf_tab.send_xrf.connect(self._on_xrf_from_mca)
         self._xrf_tab.send_fprime.connect(self._on_xrf_to_fprime)
         self._res_tab.send_data.connect(self._on_res_to_data)
+        self._res_tab.offset_provider = self._data_tab.edge_offset_for_Z
         tabs.currentChanged.connect(self._on_tab_changed)
         self._decomp_tab.decomposition_done.connect(self._on_decomposition_done)
         self._decomp_tab.variants_done.connect(self._export_tab.set_variants)

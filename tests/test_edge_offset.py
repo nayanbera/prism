@@ -68,3 +68,18 @@ def test_button_fills_editable_offset(qapp, monkeypatch):
     assert shown and abs(t._elem_dE[0].value() - 7.0) < 2.0
     t._elem_dE[0].setValue(3.0)                      # user override sticks
     assert t._elem_dE[0].value() == 3.0
+
+
+def test_edge_groups_and_resonance_use_offset(qapp):
+    from prism.core.decompose import compute_edge_groups_by_energy
+    meta0 = [dict(Z=65, shell='L3'), dict(Z=64, shell='L3')]       # Tb L3 7.514, Gd L3 7.243
+    E = np.array([7.39])
+    g0 = compute_edge_groups_by_energy(meta0, E)
+    meta1 = [dict(Z=65, shell='L3', dE_eV=100.0), dict(Z=64, shell='L3')]
+    g1 = compute_edge_groups_by_energy(meta1, E)
+    assert g0[0] == 0 and g1[0] == 1                                # moving Tb's edge up by 100 eV flips it
+    from prism.core import resonance_check as rc
+    assert np.allclose(rc.f_prime(65, EDGE + 0.010, 10.0), rc.f_prime(65, EDGE))
+    s0 = rc.suggest_energies(65, EDGE)
+    s1 = rc.suggest_energies(65, EDGE + 0.010, dE_eV=10.0)
+    assert np.allclose(s1 - 0.010, s0, atol=0.0006)

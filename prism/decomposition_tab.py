@@ -874,7 +874,8 @@ class DecompositionTab(QWidget):
         """Energy → edge-group assignment (same rule as the decomposition run)."""
         energies = np.array(self._energies) if self._energies else None
         if energies is not None and len(energies) == len(pairs[0][0]):
-            meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')} for e in self._elements]
+            meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', ''),
+                              'dE_eV': e.get('dE_eV', 0.0)} for e in self._elements]
             return compute_edge_groups_by_energy(meta, energies)
         return compute_edge_groups(pairs)
 
@@ -901,7 +902,8 @@ class DecompositionTab(QWidget):
         # because the white-line enhancement is absent.
         energies_keV = np.array(self._energies) if self._energies else None
         if energies_keV is not None and len(energies_keV) == len(elems[0][0]):
-            elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')}
+            elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', ''),
+                              'dE_eV': e.get('dE_eV', 0.0)}
                          for e in self._elements]
             edge_groups = compute_edge_groups_by_energy(elem_meta, energies_keV)
         else:
@@ -1100,7 +1102,8 @@ class DecompositionTab(QWidget):
             energies_keV = np.array(self._energies) if self._energies else None
             if (energies_keV is not None
                     and len(energies_keV) == len(elems[0][0])):
-                elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', '')}
+                elem_meta = [{'Z': e.get('Z', 0), 'shell': e.get('shell', ''),
+                              'dE_eV': e.get('dE_eV', 0.0)}
                              for e in self._elements]
                 edge_groups_all = compute_edge_groups_by_energy(
                     elem_meta, energies_keV)

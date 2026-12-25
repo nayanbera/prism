@@ -1239,6 +1239,13 @@ class DataTab(QWidget):
             self._update_stuhr_slice(
                 q[max(0, min(self._sl_q.value(), len(q)-1))])
 
+    def edge_offset_for_Z(self, Z: int):
+        """Edge offset (eV) of the element slot holding element Z, or None."""
+        for i in range(3):
+            if self._elem_Z[i] == Z and (i == 0 or self._elem_chk[i].isChecked()):
+                return self._elem_dE[i].value()
+        return None
+
     def _on_offset_changed(self, elem_idx: int):
         """Offset edited (or filled by the estimate): recompute f′/f″ if they were calculated."""
         if self._elem_Z[elem_idx] and len(self._elem_fp[elem_idx]) > 0 \
