@@ -497,7 +497,16 @@ class DecompositionTab(QWidget):
         self._lbl_q_val = QLabel('—')
         self._lbl_q_val.setFixedWidth(130)
         sl_row.addWidget(self._lbl_q_val)
+        self._lbl_suff = QLabel('')
+        self._lbl_suff.setStyleSheet('font-size: 11px; color: #888888;')
+        self._lbl_suff.setToolTip('Result of "Data sufficiency" for I_RR at this q.')
+        self._lbl_suff.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        sl_row.addWidget(self._lbl_suff, 1)
         slay.addLayout(sl_row)
+
+        from .sufficiency_panel import SufficiencyPanel
+        self._suff_panel = SufficiencyPanel(self._sufficiency_context)
+        inner.addTab(self._suff_panel, 'Data sufficiency')
 
         self._stuhr_items: list = []
         self._stuhr_panel_crosshairs: list = []
@@ -666,6 +675,27 @@ class DecompositionTab(QWidget):
     def _toggle_ref_visibility(self, visible: bool):
         for curve in self._ref_iq_curves.values():
             curve.setVisible(visible)
+
+    def _sufficiency_signature(self):
+        return self._data_signature()
+
+    def _sufficiency_context(self):
+        """Inputs of the Data-sufficiency statistics (same q range / mode / method as Run)."""
+        if self._q is None or self._I_matrix is None or self._fp is None:
+            return 'Load ≥ 3 curves and calculate f′/f″ first.'
+        if not self._energies_consistent():
+            return "f'/f'' and the data have different numbers of energies — reselect the rows."
+        qm = (self._q >= self._spin_qmin.value()) & (self._q <= self._spin_qmax.value())
+        if qm.sum() < 3:
+            return 'q range too narrow.'
+        el = (self._elements or [{}])[0]
+        return dict(q=self._q[qm], I=self._I_matrix[:, qm], sigma=self._sig[:, qm],
+                    fp=self._fp, fpp=self._fpp, diff=self._chk_diff.isChecked(),
+                    ref_idx=self._combo_ref.currentIndex(),
+                    method=self._combo_method.currentText(),
+                    Z=int(el.get('Z', 0) or 0), dE_eV=float(el.get('dE_eV', 0.0)),
+                    energies=np.array(self._energies) if self._energies else None,
+                    signature=self._data_signature())
 
     def _lp_conditions(self) -> dict:
         diff = self._chk_diff.isChecked()
@@ -1481,6 +1511,7 @@ class DecompositionTab(QWidget):
             return
         idx   = max(0, min(idx, len(self._q) - 1))
         q_val = self._q[idx]
+        self._lbl_suff.setText(self._suff_panel.text_at(q_val))
         self._lbl_q_val.setText(f'Å⁻¹  [{idx + 1}/{len(self._q)}]')
         if not self._ed_q.hasFocus():
             self._ed_q.setText(f'{q_val:.5g}')
@@ -1723,6 +1754,13 @@ class DecompositionTab(QWidget):
 
     def _check_stale(self):
         """Tell the user (and the Export tab) when the stored results no longer match the data."""
+        sp = getattr(self, '_suff_panel', None)
+        if sp is not None and sp.result is not None:
+            sig = self._data_signature()
+            if sp.result.get('signature') not in (None, sig):
+                sp.result = None
+                sp._txt.setPlainText('Data changed — press "Evaluate data sufficiency" again.')
+                self._lbl_suff.setText('')
         have = bool(self._result) or bool(self._variants)
         if not have:
             return
