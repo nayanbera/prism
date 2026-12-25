@@ -102,6 +102,8 @@ class MainWindow(QMainWindow):
         self._anom_pending = elements
         if self._tabs.currentWidget() is self._anom_tab:
             self._draw_anom()
+            # dataset colours may have been changed in the Data tab since
+            self._anom_tab.set_point_colors(self._data_tab.active_colors)
         self._status.showMessage("f'/f'' ready — run decomposition in tab 3", 4000)
 
     def _console_tokens(self) -> dict:
@@ -144,7 +146,8 @@ class MainWindow(QMainWindow):
         elements = getattr(self, '_anom_pending', None)
         if elements is not None:
             self._anom_pending = None
-            self._anom_tab.display(self._data_tab.active_energies, elements)
+            self._anom_tab.display(self._data_tab.active_energies, elements,
+                                   colors=self._data_tab.active_colors)
 
     def _on_tab_changed(self, _idx: int):
         if self._tabs.currentWidget() is self._anom_tab:

@@ -118,7 +118,18 @@ class AnomalousTab(QWidget):
         self._edge_vlines_fpp.clear()
 
     # ── Public API ────────────────────────────────────────────────────────────
-    def display(self, energies: np.ndarray, elements):
+    def set_point_colors(self, colors):
+        """Colour the measured-energy points like the datasets (one rgb per energy)."""
+        if not colors:
+            return
+        for lst in (self._elem_pts_fp, self._elem_pts_fpp):
+            for sp in lst:
+                n = len(sp.data['x'])
+                if n == len(colors):
+                    sp.setBrush([pg.mkBrush(*c) for c in colors])
+                    sp.setPen([pg.mkPen('#000000', width=0.8)] * n)
+
+    def display(self, energies: np.ndarray, elements, colors=None):
         """Update plots with pre-computed f'/f'' values.
 
         elements: list of {'Z': int, 'fp': array, 'fpp': array, 'label': str}
@@ -220,5 +231,6 @@ class AnomalousTab(QWidget):
                     self._edge_vlines_fp.append(vl_fp)
                     self._edge_vlines_fpp.append(vl_fpp)
 
+        self.set_point_colors(colors)
         self._pw_fp.enableAutoRange()
         self._pw_fpp.enableAutoRange()

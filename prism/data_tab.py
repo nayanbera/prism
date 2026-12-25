@@ -1398,6 +1398,13 @@ class DataTab(QWidget):
         return result
 
     @property
+    def active_colors(self) -> list:
+        """Plot colour of each active dataset, in the order of active_energies."""
+        n = len(self._datasets)
+        return [self._ds_color(d, i, n) for i, d in enumerate(self._datasets)
+                if d.get('active', True) and d['energy'] is not None]
+
+    @property
     def active_energies(self) -> np.ndarray:
         return np.array([d['energy'] for d in self._datasets
                          if d.get('active', True) and d['energy'] is not None])
