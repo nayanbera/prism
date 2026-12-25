@@ -433,6 +433,15 @@ class DataTab(QWidget):
         self._ed_q.setToolTip('Type a q value (Å⁻¹) and press Enter: the slider jumps to the nearest q point.')
         self._ed_q.editingFinished.connect(self._on_q_edited)
         sl_row.addWidget(self._ed_q)
+        for txt, d, tip in (('▼', -1, 'Previous (lower) q point  [← key]'),
+                            ('▲', +1, 'Next (higher) q point  [→ key]')):
+            b = QPushButton(txt)
+            b.setFixedWidth(26); b.setAutoRepeat(True); b.setAutoRepeatInterval(60)
+            b.setToolTip(tip); b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _=False, dd=d: self._step_q(dd))
+            sl_row.addWidget(b)
+        self._sl_q.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._sl_q.setToolTip('Drag, or use ← → (PageUp/PageDown: bigger steps) when the slider or a plot has focus.')
         self._lbl_q_val = QLabel('—')
         self._lbl_q_val.setFixedWidth(130)
         sl_row.addWidget(self._lbl_q_val)
@@ -1072,6 +1081,18 @@ class DataTab(QWidget):
             self._st_vline.setPos(np.log10(q_val))
         else:
             self._st_vline.setPos(q_val)
+
+    def _step_q(self, d: int):
+        if self._sl_q.isEnabled():
+            self._sl_q.setValue(self._sl_q.value() + d)
+
+    def keyPressEvent(self, ev):
+        # ← / → anywhere in the tab that does not use the keys itself (plots, buttons …)
+        if ev.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and not ev.modifiers():
+            self._step_q(-1 if ev.key() == Qt.Key.Key_Left else 1)
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
 
     def _on_q_edited(self):
         q = self._q_grid()
