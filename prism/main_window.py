@@ -13,6 +13,7 @@ from .fprime_tab import FPrimeTab
 from .console_tab import ConsoleTab
 from .xrf_tab import XRFTab
 from .resonance_tab import ResonanceTab
+from .saxs_analysis_tab import SaxsAnalysisTab
 
 
 class MainWindow(QMainWindow):
@@ -43,6 +44,8 @@ class MainWindow(QMainWindow):
         self._xrf_tab     = XRFTab()
         self._console_tab = ConsoleTab()
         self._res_tab     = ResonanceTab()
+        self._saxs_tab    = SaxsAnalysisTab()
+        self._active_ds   = []
 
         tabs.addTab(self._data_tab,   '1 · Data')
         tabs.addTab(self._anom_tab,   '2 · Anomalous factors')
@@ -54,6 +57,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._xrf_tab,    '8 · XRF (MCA)')
         tabs.addTab(self._console_tab, '9 · CLI console')
         tabs.addTab(self._res_tab,    '10 · Resonance check')
+        tabs.addTab(self._saxs_tab,   '11 · Guinier/Porod/Kratky')
         self._console_tab.set_token_provider(self._console_tokens)
         self._tabs = tabs
 
@@ -80,6 +84,8 @@ class MainWindow(QMainWindow):
     # ── Slots ─────────────────────────────────────────────────────────────────
     def _on_datasets_changed(self, datasets: list):
         energies = [d['energy'] for d in datasets]
+        self._active_ds = datasets
+        self._push_saxs()
         self._sim_tab.set_datasets(datasets)
 
         if len(datasets) >= 3:
@@ -93,6 +99,16 @@ class MainWindow(QMainWindow):
                     f'({len(q)} pts)', 5000)
                 return
         self._decomp_tab.clear_data()
+
+    def _push_saxs(self):
+        """Selected data sets (and their plot colours) to the Guinier/Porod/Kratky tab."""
+        dt = self._data_tab
+        allds = dt._datasets
+        cols = []
+        for d in self._active_ds:
+            i = next((k for k, x in enumerate(allds) if x is d), 0)
+            cols.append(dt._ds_color(d, i, len(allds)))
+        self._saxs_tab.set_datasets(self._active_ds, cols)
 
     def _on_fp_fpp(self, elements: list):
         """Receive list of {'Z','label','fp','fpp'} dicts from DataTab."""
@@ -150,6 +166,8 @@ class MainWindow(QMainWindow):
                                    colors=self._data_tab.active_colors)
 
     def _on_tab_changed(self, _idx: int):
+        if self._tabs.currentWidget() is self._saxs_tab:
+            self._push_saxs()          # colours may have changed in the Data tab
         if self._tabs.currentWidget() is self._anom_tab:
             self._draw_anom()
         # left the f'/f'' tab without applying: tell the Data tab what is really in use
